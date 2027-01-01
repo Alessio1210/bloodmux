@@ -6,6 +6,10 @@ A fast Linux terminal multiplexer for running coding agents side by side.
 Projects, panes, Git worktrees, diffs and agent notifications in one place,
 written in [Blood](https://blood-lang.org/) and C.
 
+[![Bloodmux terminal demo showing a project opening in Neovim, split panes, tests, the agent launcher and a Git diff](assets/bloodmux-demo.gif)](assets/bloodmux-demo.mp4)
+
+[Download the 26-second demo (MP4)](assets/bloodmux-demo.mp4?raw=true) · Keyboard shortcuts appear below the terminal.
+
 - **Fast:** in [our benchmarks](docs/benchmarks.md) against tmux 3.8a, 3.5x
   faster on colored output and 7x on Unicode. Plain text is about equal.
 - **Light:** about a third of tmux's server memory with eight panes and full
