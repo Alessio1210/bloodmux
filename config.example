@@ -1,0 +1,8 @@
+# Bloodmux reads this file when the session server starts.
+# Leader is Ctrl plus one lowercase letter.
+leader = b
+root = ~/projects
+# Leave shell unset to use $SHELL. Examples include /bin/bash, zsh and pwsh.
+# shell = /bin/bash
+editor = nvim
+agent = codex

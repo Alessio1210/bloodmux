@@ -1,0 +1,10 @@
+Package {
+ name: "bloodmux"
+ version: "0.1.0"
+ entry: "bloodmux.main"
+ caps: [.Env, .Fs, .Stdio, .Process]
+ ffi: Ffi {
+   symbols: ["bm_*"]
+   linux: Link { c_sources: ["native.c"], libs: ["vterm", "util"] }
+ }
+}
