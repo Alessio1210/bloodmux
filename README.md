@@ -23,7 +23,13 @@ no search or copy mode in scrollback yet.
 
 See [mouse controls and updates](docs/workspaces.md#mouse-controls) and the [Windows launcher for WSL](docs/windows.md).
 
-## Quick start
+## Try it and give feedback
+
+[Download v0.2.0](https://github.com/Alessio1210/bloodmux/releases/tag/v0.2.0) · [Try a disposable project](docs/try.md) · [Tell us where you got stuck](https://github.com/Alessio1210/bloodmux/discussions/4)
+
+The walkthrough uses a temporary home and a local stand-in for an agent. No account or API key needed. You can also [report a bug](https://github.com/Alessio1210/bloodmux/issues/new?template=bug.md) or [pick a first issue](https://github.com/Alessio1210/bloodmux/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22). See the [contribution guide](CONTRIBUTING.md) and [roadmap](docs/roadmap.md).
+
+## Build from source
 
 Install [Blood](https://blood-lang.org/) 0.0.29, Clang, LLD, Make and the
 libvterm development files, then:

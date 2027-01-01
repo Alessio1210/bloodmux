@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - `:launch` and `:agent NAME` choose among installed agents.
 - `:task "description"` runs agents in parallel on their own branches and
