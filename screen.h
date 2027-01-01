@@ -29,11 +29,24 @@ typedef struct {
   int cursor, shape, alternate, reverse, bells;
   Cell **lines, **primary, **other;
   Cell pen;
+  // Lines that left the top of the primary screen, oldest at first.
+  struct HistoryLine **history;
+  Cell *decoded;
+  int size, first, count, width;
+  int view; // how many lines back the screen is scrolled
 } Screen;
 
 Screen *screen_new(VTerm *vt, int rows, int cols);
 void screen_free(Screen *s);
 void screen_resize(Screen *s, int rows, int cols);
+// Lines kept per pane. Zero turns scrollback off.
+void screen_set_history(int lines);
+int screen_history(void);
+// A stored line, oldest first, for handing history to a new server.
+const unsigned char *screen_history_get(const Screen *s, int index, int *len);
+void screen_history_add(Screen *s, const unsigned char *data, int len);
+// The cells shown at a row, taking the scroll position into account.
+const Cell *screen_line(Screen *s, int row);
 // Writes one row as escape sequences and text to stdout.
-void screen_emit(const Screen *s, int row);
+void screen_emit(Screen *s, int row);
 #endif

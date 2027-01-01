@@ -34,7 +34,7 @@ def parse_args():
     parser.add_argument('--settle', type=float, default=2.0)
     parser.add_argument('--repeat', type=int, default=3)
     parser.add_argument('--tmux-history', type=int, default=2000,
-                        help='tmux history-limit; 0 matches Bloodmux, which keeps none')
+                        help='tmux history-limit; Bloodmux also keeps 2000 by default')
     parser.add_argument('--json', action='store_true', help='print machine readable results')
     args = parser.parse_args()
     if args.panes < 1 or args.repeat < 1 or args.idle <= 0 or args.lines < 0:

@@ -155,6 +155,56 @@ def shrink_scroll_region(home):
     term.expect('alive-yes')
 
 
+def scrollback(home):
+    path = project(home, 'zeta')
+    config = home / '.config/bloodmux/config'
+    config.parent.mkdir(parents=True)
+    config.write_text('scrollback = 500\n')
+    term = Terminal(home)
+    open_shell(term, path)
+    rows = 'i=0; while [ $i -lt %d ]; do echo "%s-$i-end"; i=$((i+1)); done\r'
+    term.send(rows % (200, 'row'))
+    term.expect('row-199-end')
+    # Output that arrives while scrolled back must not move the view.
+    term.send('(sleep 1; ' + rows.rstrip('\r') % (40, 'late') + ') &\r')
+    term.drain()
+    term.send('\x02[')
+    term.expect(' [0/')
+    term.send('g')
+    term.expect('row-0-end')
+    time.sleep(1.5)
+    frame = term.drain()
+    assert b'row-0-end' in frame and b'late-' not in frame, frame[-1500:]
+    term.send('\x1b[B')                           # one line down, as the wheel does
+    term.expect('row-1-end')
+    term.send('G')
+    term.expect('late-39-end')
+    term.send('q')
+    term.drain()
+    term.send('echo "typed-$((6*7))"\r')            # keys reach the shell again
+    term.expect('typed-42')
+    term.send('\x02:upgrade\r')                     # history survives an update
+    term.expect(' 1 sh ')
+    term.drain(1.0)
+    term.send('\x02[')
+    term.expect(' [0/')
+    term.send('g')
+    term.expect('row-0-end')
+    term.send('q')
+    term.drain()
+    term.send("printf '\\033[H\\033[2J\\033[3J'\r")     # clear drops history
+    term.drain()
+    term.send('\x02[')
+    term.expect(' [0/0  q] ')
+    term.send('q')
+    config.write_text('scrollback = 0\n')
+    time.sleep(1.5)
+    term.send(rows % (100, 'gone'))
+    term.expect('gone-99-end')
+    term.send('\x02[')
+    term.expect(' [0/0  q] ')
+
+
 def upgrade(home):
     path = project(home, 'delta')
     # Run from a private copy so that it can be replaced, as an install would.
@@ -215,6 +265,6 @@ def upgrade(home):
         git_agents.binary = original
 
 
-for test in [restoration, templates, finder, live_config, shrink_scroll_region, upgrade]:
+for test in [restoration, templates, finder, live_config, shrink_scroll_region, scrollback, upgrade]:
     sandbox(test)
     print(f'{test.__name__} passed')

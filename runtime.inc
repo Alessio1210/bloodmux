@@ -21,11 +21,11 @@ void bm_discard(int id) {
 // PTYs, socket descriptors and tab metadata. A failed exec leaves it in charge.
 typedef struct {
   uint64_t magic;
-  int sock, tty, slots, ack, notified;
+  int sock, tty, slots, ack, notified, history;
   struct termios mode;
   struct winsize window;
 } Transfer;
-#define BM_VERSION 0x424d555800000003ULL
+#define BM_VERSION 0x424d555800000004ULL
 static int ack_fd = -1;
 static int exact_read(int fd, void *buf, size_t n) {
   while (n) {
@@ -47,6 +47,7 @@ static int resume_server(int fd) {
   capacity = h.slots;
   ack_fd = h.ack;
   notified = h.notified;
+  screen_set_history(h.history);
   size = h.window;
   cooked = h.mode;
   signal(SIGCHLD, SIG_DFL);
@@ -84,6 +85,19 @@ static int resume_server(int fd) {
         _exit(2);
       vterm_input_write(p->vt, buf, chunk);
       len -= chunk;
+    }
+    int lines;
+    if (!exact_read(fd, &lines, sizeof lines) || lines < 0)
+      _exit(2);
+    while (lines--) {
+      int size;
+      if (!exact_read(fd, &size, sizeof size) || size < 0)
+        _exit(2);
+      unsigned char *line = malloc(size + 1);
+      if (!line || !exact_read(fd, line, size))
+        _exit(2);
+      screen_history_add(p->screen, line, size);
+      free(line);
     }
   }
   int state;
@@ -129,6 +143,7 @@ static void export_screen(int fd, Pane *p) {
   fflush(stdout);
   if (terminal < 0 || dup2(fd, 1) < 0)
     _exit(2);
+  p->screen->view = 0;
   if (p->screen->alternate)
     printf("\033[?1049h");
   for (int r = 0; r < p->screen->rows; r++) {
@@ -145,6 +160,13 @@ static void export_screen(int fd, Pane *p) {
   len = lseek(fd, 0, SEEK_CUR) - pos - sizeof len;
   if (pwrite(fd, &len, sizeof len, pos) != sizeof len)
     _exit(2);
+  sendall(fd, (char *)&p->screen->count, sizeof p->screen->count);
+  for (int i = 0; i < p->screen->count; i++) {
+    int size;
+    const unsigned char *line = screen_history_get(p->screen, i, &size);
+    sendall(fd, (char *)&size, sizeof size);
+    sendall(fd, (const char *)line, size);
+  }
 }
 
 int bm_upgrade(const char *data, size_t n) {
@@ -158,7 +180,7 @@ int bm_upgrade(const char *data, size_t n) {
     if (fd < 0 || state < 0)
       _exit(2);
     Transfer h = {BM_VERSION, listener, client, capacity,
-                  pipefd[1],  notified, cooked, size};
+                  pipefd[1],  notified, screen_history(), cooked, size};
     inherit(listener);
     inherit(client);
     inherit(pipefd[1]);

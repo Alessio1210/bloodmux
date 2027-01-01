@@ -124,15 +124,73 @@ static void survive(int runs) {
       char input[128];
       size_t n = command(input, rows, cols);
       vterm_input_write(vt, input, n);
+      // Read through history at every scroll position, while limits change.
+      if (!pick(30)) {
+        screen_set_history(pick(4) * 7);
+        s->view = s->count ? pick(s->count + 1) : 0;
+        for (int r = 0; r < s->rows; r++)
+          screen_line(s, r);
+        s->view = 0;
+      }
     }
     vterm_free(vt);
     screen_free(s);
   }
+  screen_set_history(2000);
+}
+
+// A row must look the same once it has scrolled into history.
+static int history_round_trip(int runs) {
+  for (int run = 0; run < runs; run++) {
+    seed = run + 200001;
+    int rows = 2 + pick(8), cols = 4 + pick(40);
+    VTerm *vt = vterm_new(rows, cols);
+    vterm_set_utf8(vt, 1);
+    Screen *s = screen_new(vt, rows, cols);
+    for (int step = 0; step < 200; step++) {
+      char input[128];
+      size_t n = command(input, rows, cols);
+      vterm_input_write(vt, input, n);
+    }
+    // Leave the alternate screen and any margins, then scroll one line off.
+    const char *reset = "\030\033[?1049l\033[?69l\033[r\033[?6l\033[0m";
+    vterm_input_write(vt, reset, strlen(reset));
+    Cell *before = malloc(cols * sizeof *before);
+    memcpy(before, s->lines[0], cols * sizeof *before);
+    char scroll[32];
+    int n = sprintf(scroll, "\033[%d;1H\n", rows);
+    vterm_input_write(vt, scroll, n);
+    s->view = 1;
+    const Cell *after = screen_line(s, 0);
+    for (int c = 0; c < cols; c++) {
+      Cell x = before[c], y = after[c];
+      x.glyph &= ~CELL_PROTECTED;
+      y.glyph &= ~CELL_PROTECTED;
+      // Half a wide character cannot be stored, and shows as blank.
+      int orphan =
+          (x.glyph & CELL_CHAR) == CELL_TAIL
+              ? !c || !(before[c - 1].glyph & CELL_WIDE)
+              : (x.glyph & CELL_WIDE) &&
+                    (c + 1 >= cols ||
+                     (before[c + 1].glyph & CELL_CHAR) != CELL_TAIL);
+      if (!orphan && memcmp(&x, &y, sizeof x)) {
+        fprintf(stderr, "history run %d cell %d: %x/%x\n", run, c, x.glyph,
+                y.glyph);
+        return 0;
+      }
+    }
+    free(before);
+    vterm_free(vt);
+    screen_free(s);
+  }
+  return 1;
 }
 
 int main(int argc, char **argv) {
   int runs = argc > 1 ? atoi(argv[1]) : 3000;
   survive(runs);
+  if (!history_round_trip(runs))
+    return 1;
   for (int run = 0; run < runs; run++) {
     seed = run + 1;
     int rows = 2 + pick(12), cols = 4 + pick(40);

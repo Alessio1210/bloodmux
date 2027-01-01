@@ -77,7 +77,7 @@ priv fn finder(a: App, w: u64, h: u64) -> str needs { Native } {
     out
 }
 
-priv fn reload_config(mut a: App, config: str) needs { std.os.Libc, std.sys.Env } {
+priv fn reload_config(mut a: App, config: str) needs { Native, std.os.Libc, std.sys.Env } {
     // Remember the text even when invalid, so it is reported only once.
     a.config = config.clone()
     let leader = setting(config,"leader","b")
@@ -99,6 +99,7 @@ priv fn reload_config(mut a: App, config: str) needs { std.os.Libc, std.sys.Env 
     a.horizontal = h.byte(0).to_i32()
     a.switch_pane = o.byte(0).to_i32()
     a.ga.summaries = setting(config,"git_summary","true") == "true"
+    Native.history(std.bytes.of_str(setting(config,"scrollback","2000")))
     a.ga.summary_id = 0
     a.message = "Config reloaded"
 }

@@ -21,6 +21,9 @@ desktop_notify = false
 # Show branch and changes on the dashboard.
 git_summary = true
 
+# Lines of history kept per pane, view with leader [. 0 turns it off.
+scrollback = 2000
+
 # :template NAME opens tabs (comma) and panes (+ right, - below).
 # template.dev = nvim + agent, shell
 # test_runner = make

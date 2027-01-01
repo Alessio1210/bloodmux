@@ -23,6 +23,7 @@ typedef struct {
   VTerm *vt;
   Screen *screen;
   int paste, dirty;
+  int scrolling; // keys move through history instead of reaching the program
   int visible, x, y;
   struct winsize area;
   GaAgent agent;
@@ -581,12 +582,26 @@ static void paint(Pane *a) {
   if (size.ws_row < 2)
     return;
   printf("\033[?2026h\033[?25l");
+  // New output moves every row of a scrolled view.
+  if (s->view) {
+    s->top = 0;
+    s->bottom = s->rows;
+  }
   for (int r = s->top; r < s->bottom && r < w.ws_row; r++) {
     printf("\033[%d;%dH", r + 2 + a->y, 1 + a->x);
     screen_emit(s, r);
   }
   s->top = s->rows;
   s->bottom = 0;
+  if (a->scrolling) {
+    char where[48];
+    int n = snprintf(where, sizeof where, " [%d/%d  q] ", s->view, s->count);
+    if (n <= w.ws_col)
+      printf("\033[%d;%dH\033[0;7m%s", a->y + 2, a->x + w.ws_col - n + 1, where);
+    // Repaint the row under the label next time.
+    s->top = 0;
+    s->bottom = 1;
+  }
   // Background output must leave the cursor in the focused pane.
   a = &panes[active];
   VTermPos pos;
@@ -598,7 +613,7 @@ static void paint(Pane *a) {
          a->screen->shape == VTERM_PROP_CURSORSHAPE_BAR_LEFT    ? 6
          : a->screen->shape == VTERM_PROP_CURSORSHAPE_UNDERLINE ? 4
                                                                 : 2,
-         a->screen->cursor ? "\033[?25h" : "");
+         a->screen->cursor && !a->screen->view ? "\033[?25h" : "");
   fflush(stdout);
 }
 
@@ -606,8 +621,13 @@ int bm_focus(int id, const int32_t *tree, size_t n) {
   if (client < 0)
     return 1;
   active = id;
-  for (int i = 0; i < capacity; i++)
+  for (int i = 0; i < capacity; i++) {
     panes[i].visible = 0;
+    if (i != id && panes[i].scrolling) {
+      panes[i].scrolling = 0;
+      panes[i].screen->view = 0;
+    }
+  }
   out("\033[?25l\033[?1l\033[?2004l\033[?1000l\033[?1002l\033[?1006l\033["
       "0m\033[r\033[H\033[2J");
   if (id < 0)
@@ -622,6 +642,75 @@ int bm_focus(int id, const int32_t *tree, size_t n) {
   if (panes[id].paste)
     out("\033[?2004h");
   return fit;
+}
+static void redraw(int id) {
+  Pane *a = &panes[id];
+  a->screen->top = 0;
+  a->screen->bottom = a->screen->rows;
+  a->dirty = 1;
+}
+static int flush(int immediately);
+void bm_scroll(int id) {
+  if (!live(id))
+    return;
+  panes[id].scrolling = 1;
+  redraw(id);
+  flush(1);
+}
+void bm_history(const char *s, size_t n) {
+  char text[16] = {0};
+  memcpy(text, s, n < sizeof text - 1 ? n : sizeof text - 1);
+  char *end;
+  long lines = strtol(text, &end, 10);
+  if (end != text && !*end)
+    screen_set_history(lines > 100000 ? 100000 : (int)lines);
+}
+// Handles one key of the history view and returns the bytes it used. Terminals
+// send arrows for the mouse wheel here, so the wheel scrolls as well.
+static size_t scroll_key(int id, const unsigned char *p, size_t n) {
+  Pane *a = &panes[id];
+  Screen *s = a->screen;
+  int page = s->rows > 1 ? s->rows - 1 : 1, move = 0, leave = 0;
+  size_t used = 1;
+  if (p[0] == 27 && n > 2 && (p[1] == '[' || p[1] == 'O')) {
+    used = 2;
+    while (used + 1 < n && (p[used] < 0x40 || p[used] > 0x7e))
+      used++;
+    int last = p[used++];
+    if (last == 'A')
+      move = 1;
+    else if (last == 'B')
+      move = -1;
+    else if (last == '~' && p[2] == '5')
+      move = page;
+    else if (last == '~' && p[2] == '6')
+      move = -page;
+    else if (last == 'H')
+      move = s->count;
+    else if (last == 'F')
+      move = -s->count;
+  } else if (p[0] == 'k')
+    move = 1;
+  else if (p[0] == 'j')
+    move = -1;
+  else if (p[0] == 'b' || p[0] == 21)
+    move = page;
+  else if (p[0] == ' ' || p[0] == 'f' || p[0] == 4)
+    move = -page;
+  else if (p[0] == 'g')
+    move = s->count;
+  else if (p[0] == 'G')
+    move = -s->count;
+  else if (p[0] == 'q' || p[0] == 27 || p[0] == 13 || p[0] == 3)
+    leave = 1;
+  // Scrolling down past the newest line returns to the program.
+  if (move < 0 && !s->view)
+    leave = 1;
+  int view = s->view + move;
+  s->view = leave ? 0 : maximum(0, minimum(view, s->count));
+  a->scrolling = !leave;
+  redraw(id);
+  return used;
 }
 #include "runtime.inc"
 static long long now_ms(void) {
@@ -663,6 +752,12 @@ int bm_event(int pass) {
     // Code 257 means that an agent's status changed.
     if (ga_take_change())
       return 257;
+    // Only plain terminal input scrolls, not a command or rename prompt.
+    if (off < end && pass >= 0 && live(active) && panes[active].scrolling) {
+      while (off < end && pending[off] != pass && panes[active].scrolling)
+        off += scroll_key(active, pending + off, end - off);
+      flush(1);
+    }
     if (off < end) {
       if (pass < 0 || pending[off] == pass) {
         queued = end - off - 1;

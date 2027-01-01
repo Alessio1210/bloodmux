@@ -37,10 +37,33 @@ Press **/** on the dashboard, **Ctrl+b f** in a shell, or run `:find`. Type some
 letters of a project, pane or command, in order. **↑/↓** or **Tab** select,
 **Enter** opens and **Esc** closes.
 
+## Scrollback
+
+Press **Ctrl+b [** in a shell to look back. A label at the top right shows how
+far back you are.
+
+| Key | Action |
+| --- | --- |
+| **↑/↓**, **k/j**, mouse wheel | One line |
+| **PgUp/PgDn**, **b**/space | One page |
+| **g** / **G** | Oldest / newest line |
+| **q**, **Esc**, **Enter** | Return to the program |
+
+Scrolling down past the newest line also returns. The view stays on the same
+text while new output arrives. The wheel works in terminals that send arrow keys
+in full-screen mode, which most do by default. Select text with your terminal as
+usual.
+
+Each pane keeps 2000 lines. Set `scrollback = 10000`, for example, or `0` to
+turn it off. History survives `:upgrade`, and `clear` erases it. It is not
+written to disk by autosave. Lines are not reflowed when the width changes, and
+there is no search or keyboard copy mode yet.
+
 ## Live configuration
 
 The server rereads the configuration within a second of a change. Invalid
-settings are rejected and the previous ones stay in force. New `shell` and
+settings are rejected and the previous ones stay in force. An empty file is
+ignored, because it usually means a save is still in progress. New `shell` and
 `editor` values apply to panes opened afterwards.
 
 ## Update without closing programs

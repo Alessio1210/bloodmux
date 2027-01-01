@@ -2,9 +2,34 @@
 
 # Bloodmux
 
-A Linux terminal multiplexer for project shells, Neovim and coding agents.
-Run `bmux` or `bloodmux` in an interactive terminal. Use at least 80 × 18
-for the two-column dashboard. The compact view needs 40 × 12.
+A fast Linux terminal multiplexer for running coding agents side by side.
+Projects, panes, Git worktrees, diffs and agent notifications in one place,
+written in [Blood](https://blood-lang.org/) and C.
+
+- **Fast:** in [our benchmarks](docs/benchmarks.md) against tmux 3.8a, 3.5x
+  faster on colored output and 7x on Unicode. Plain text is about equal.
+- **Light:** about a third of tmux's server memory with eight panes and full
+  scrollback.
+- **Built for agents:** one Git worktree per agent, a status overview, and a
+  notification when one is waiting for you.
+- **Updates in place:** `:upgrade` loads a new build while programs keep running.
+
+Bloodmux is young. It runs on Linux only, serves one attached terminal, and has
+no search or copy mode in scrollback yet.
+
+## Quick start
+
+Install [Blood](https://blood-lang.org/) 0.0.29, Clang, LLD, Make and the
+libvterm development files, then:
+
+```sh
+git clone https://github.com/Alessio1210/bloodmux
+cd bloodmux
+make install      # installs bloodmux and bmux in ~/.local/bin
+bmux
+```
+
+Use at least 80 x 18 for the two-column dashboard. The compact view needs 40 x 12.
 
 ## First project
 
@@ -43,6 +68,7 @@ Press **Tab** again to cycle through matches, then **Enter** to run.
 | Anywhere | `:wt`, `:wt new BRANCH` | Git worktrees for parallel agents |
 | Anywhere | `:template [NAME]` | Open a predefined layout |
 | Anywhere | `:save`, `:restore [saved]` | Restore layouts after a restart |
+| Shell | **Ctrl+b [** | Scrollback |
 | Anywhere | `:upgrade` | Load an installed update, keeping programs running |
 
 Details: [Git, worktrees and agents](docs/git-agents.md) and
@@ -155,10 +181,6 @@ Agents inherit your account permissions and environment.
 
 ## Build and test
 
-Install [Blood](https://blood-lang.org/) (tested with 0.0.29), Clang,
-Make and libvterm development files on Linux. Run `make install` and put
-`~/.local/bin` on PATH. The installer preserves existing configuration.
-
 Run `make test` with Python 3, Bash, Git, gio and Neovim available. The integration
 tests use a temporary home and a local stand-in for GitHub CLI.
 
@@ -169,6 +191,9 @@ libvterm's parser.
 [native.c](native.c) uses Linux PTYs, a Unix socket and libvterm. Bloodmux
 reserves the first row for tabs and renders changed terminal rows below it.
 The virtual screen handles terminal queries and replays tabs on focus changes.
-Some terminal modes, mouse input, graphics and scrollback are limited. In [our benchmarks](docs/benchmarks.md) against tmux 3.8a, Bloodmux handled
-colored output about 4x faster and its server used 2.5x less memory with eight
-panes. Plain output was about equal. It has no scrollback.
+Some terminal modes, mouse input and graphics are limited.
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bloodmux is released under the
+[MIT license](LICENSE).

@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: 0.0.29
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libvterm-dev libglib2.0-bin neovim
+      - name: Install Blood
+        run: |
+          file="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+          mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "$url/$file"
+          curl -fsSLO "$url/SHA256SUMS.txt"
+          sha256sum --check --ignore-missing SHA256SUMS.txt
+          tar xzf "$file"
+          dirname "$(find "$PWD" -type f -name blood -perm -u+x | head -n 1)" >> "$GITHUB_PATH"
+      - name: Test
+        run: make test

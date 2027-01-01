@@ -19,6 +19,8 @@ priv extern service Native {
     priv fn detach() = "bm_detach";
     priv fn finish() = "bm_finish";
     priv fn pending() -> i32 = "bm_pending";
+    priv fn scroll(id: i32) = "bm_scroll";
+    priv fn history(lines: [u8]) = "bm_history";
     priv fn ga_git(path: [u8], args: [u8], mut out: [u8], mut status: i32, timeout: i32) -> i64 = "bm_ga_git";
     priv fn ga_line(text: [u8], mut out: [u8], cols: i32, skip: i32) -> i64 = "bm_ga_line";
     priv fn ga_desktop(text: [u8]) = "bm_ga_desktop";
@@ -834,6 +836,7 @@ pub fn main() -> u8 {
             return 1
         }
         if start == 0 { return 0 }
+        if start == 1 { Native.history(std.bytes.of_str(setting(config,"scrollback","2000"))) }
         let data = std.sys.Fs.read_text("$state/projects") ?? ""
         for path in data.lines() {
             if path.starts_with("/") {
@@ -867,7 +870,8 @@ pub fn main() -> u8 {
             // 258 is the once a second tick. Closing the config editor also reloads.
             if k == 258 || k == 300 + a.config_id && a.config_id >= 0 {
                 let latest = std.sys.Fs.read_text("$home/.config/bloodmux/config") ?? a.config.clone()
-                let changed = latest != a.config
+                // An empty read is usually a save caught halfway through.
+                let changed = !latest.is_empty() && latest != a.config
                 if changed { reload_config(mut a,latest) }
                 if k == 258 {
                     autosave(mut a)
@@ -1027,6 +1031,7 @@ pub fn main() -> u8 {
                 }
                 match k {
                     102 => command(mut a,"find"),
+                    91 => Native.scroll(a.current),
                     58 => prompt(mut a,":"),
                     99 => command(mut a,"tab"),
                     110 => cycle(mut a,false),

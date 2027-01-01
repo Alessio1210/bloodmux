@@ -36,6 +36,218 @@ static void release(Cell **lines, int rows) {
   free(lines);
 }
 
+// Editing can separate the halves of a wide character. Either half alone must
+// be drawn as a blank, or the rest of the row shifts sideways.
+static uint32_t shown(const Cell *line, int c, int cols) {
+  uint32_t u = line[c].glyph & CELL_CHAR;
+  if (u == CELL_TAIL)
+    return c && (line[c - 1].glyph & CELL_WIDE) ? CELL_TAIL : 0;
+  if ((line[c].glyph & CELL_WIDE) &&
+      (c + 1 >= cols || (line[c + 1].glyph & CELL_CHAR) != CELL_TAIL))
+    return 0;
+  return u;
+}
+
+// History is stored compactly: UTF-8 text, with markers before style changes,
+// wide characters and combining marks. The markers never occur in UTF-8.
+enum { MARK_STYLE = 0xff, MARK_WIDE = 0xfe, MARK_COMBINE = 0xfd };
+struct HistoryLine {
+  int len;
+  unsigned char data[];
+};
+static int history_limit = 2000;
+
+void screen_set_history(int lines) {
+  history_limit = lines < 0 ? 0 : lines > 100000 ? 100000 : lines;
+}
+int screen_history(void) { return history_limit; }
+
+static struct HistoryLine **slot(const Screen *s, int index) {
+  return &s->history[(s->first + index) % s->size];
+}
+
+static void forget(Screen *s) {
+  for (int i = 0; i < s->count; i++)
+    free(*slot(s, i));
+  free(s->history);
+  s->history = NULL;
+  s->size = s->first = s->count = s->view = 0;
+}
+
+// The configured limit can change while a pane is alive. Keep the newest lines.
+static void fit_history(Screen *s) {
+  if (s->size == history_limit)
+    return;
+  int keep = s->count < history_limit ? s->count : history_limit;
+  struct HistoryLine **next =
+      history_limit ? allocate(history_limit, sizeof *next) : NULL;
+  for (int i = 0; i < s->count; i++)
+    if (i < s->count - keep)
+      free(*slot(s, i));
+    else
+      next[i - (s->count - keep)] = *slot(s, i);
+  free(s->history);
+  s->history = next;
+  s->size = history_limit;
+  s->first = 0;
+  s->count = keep;
+  if (s->view > keep)
+    s->view = keep;
+}
+
+void screen_history_add(Screen *s, const unsigned char *data, int len) {
+  fit_history(s);
+  if (!s->size)
+    return;
+  struct HistoryLine *line = NULL;
+  if (s->count == s->size) {
+    line = *slot(s, 0);
+    s->first = (s->first + 1) % s->size;
+    s->count--;
+  }
+  // A full history reuses the oldest allocation.
+  line = realloc(line, sizeof *line + len);
+  if (!line)
+    abort();
+  line->len = len;
+  memcpy(line->data, data, len);
+  *slot(s, s->count++) = line;
+  // A scrolled view stays on the same text while output continues.
+  if (s->view && s->view < s->count)
+    s->view++;
+}
+
+const unsigned char *screen_history_get(const Screen *s, int index, int *len) {
+  struct HistoryLine *line = *slot(s, index);
+  *len = line->len;
+  return line->data;
+}
+
+static unsigned char *encode_char(unsigned char *p, uint32_t u) {
+  if (u < 128) {
+    *p++ = u;
+    return p;
+  }
+  int k = u < 2048 ? 1 : u < 65536 ? 2 : 3;
+  *p++ = (k == 1 ? 192 : k == 2 ? 224 : 240) | (u >> (6 * k));
+  while (k) {
+    --k;
+    *p++ = 128 | ((u >> (6 * k)) & 63);
+  }
+  return p;
+}
+
+static const unsigned char *decode_char(const unsigned char *p, uint32_t *u) {
+  int k = *p < 128 ? 0 : *p < 224 ? 1 : *p < 240 ? 2 : 3;
+  *u = *p++ & (k ? 63 >> k : 127);
+  while (k--)
+    *u = *u << 6 | (*p++ & 63);
+  return p;
+}
+
+static void remember(Screen *s, const Cell *line, int cols) {
+  const int full = cols;
+  if (!history_limit) {
+    fit_history(s);
+    return;
+  }
+  static unsigned char *buf;
+  static int room;
+  // At most 13 bytes of style, one width marker, and three characters.
+  if (cols * 28 > room) {
+    free(buf);
+    room = cols * 28;
+    buf = allocate(room, 1);
+  }
+  // Skip the blank end of the row in blocks, which short lines mostly are.
+  static const Cell blank[8];
+  while (cols >= 8 && !memcmp(line + cols - 8, blank, sizeof blank))
+    cols -= 8;
+  while (cols && !(line[cols - 1].glyph & ~CELL_PROTECTED) &&
+         !line[cols - 1].fg && !line[cols - 1].bg)
+    cols--;
+  unsigned char *p = buf;
+  Cell pen = {0};
+  for (int c = 0; c < cols; c++) {
+    const Cell *x = &line[c];
+    // Most text is unstyled ASCII in the same colors as its neighbor.
+    if (x->glyph < 128 && !pen.glyph && x->fg == pen.fg && x->bg == pen.bg &&
+        !x->mark[0]) {
+      *p++ = x->glyph;
+      continue;
+    }
+    uint32_t u = shown(line, c, full), style = x->glyph & ~CELL_STYLELESS;
+    if (u == CELL_TAIL)
+      continue;
+    if (style != pen.glyph || x->fg != pen.fg || x->bg != pen.bg) {
+      pen = (Cell){.glyph = style, .fg = x->fg, .bg = x->bg};
+      *p++ = MARK_STYLE;
+      memcpy(p, &style, 4);
+      memcpy(p + 4, &x->fg, 4);
+      memcpy(p + 8, &x->bg, 4);
+      p += 12;
+    }
+    if (u && (x->glyph & CELL_WIDE))
+      *p++ = MARK_WIDE;
+    p = encode_char(p, u);
+    for (int i = 0; i < 2 && x->mark[i]; i++) {
+      *p++ = MARK_COMBINE;
+      p = encode_char(p, x->mark[i]);
+    }
+  }
+  screen_history_add(s, buf, p - buf);
+}
+
+// Decodes a stored line to the current width. Longer lines are cut off.
+static void recall(const Screen *s, const struct HistoryLine *line, Cell *out) {
+  memset(out, 0, s->cols * sizeof *out);
+  const unsigned char *p = line->data, *end = p + line->len;
+  Cell pen = {0};
+  int c = -1, next = 0, wide = 0;
+  while (p < end) {
+    if (*p == MARK_STYLE) {
+      memcpy(&pen.glyph, p + 1, 4);
+      memcpy(&pen.fg, p + 5, 4);
+      memcpy(&pen.bg, p + 9, 4);
+      p += 13;
+    } else if (*p == MARK_WIDE) {
+      wide = 1;
+      p++;
+    } else if (*p == MARK_COMBINE) {
+      uint32_t mark;
+      p = decode_char(p + 1, &mark);
+      if (c >= 0 && c < s->cols)
+        out[c].mark[out[c].mark[0] != 0] = mark;
+    } else {
+      uint32_t u;
+      p = decode_char(p, &u);
+      c = next;
+      next += 1 + wide;
+      if (c < s->cols) {
+        out[c] = pen;
+        out[c].glyph |= u | (wide && c + 1 < s->cols ? CELL_WIDE : 0);
+        if (wide && c + 1 < s->cols) {
+          out[c + 1] = pen;
+          out[c + 1].glyph |= CELL_TAIL;
+        }
+      }
+      wide = 0;
+    }
+  }
+}
+
+const Cell *screen_line(Screen *s, int row) {
+  if (row >= s->view)
+    return s->lines[row - s->view];
+  if (s->width != s->cols) {
+    free(s->decoded);
+    s->decoded = allocate(s->cols, sizeof *s->decoded);
+    s->width = s->cols;
+  }
+  recall(s, *slot(s, s->count - s->view + row), s->decoded);
+  return s->decoded;
+}
+
 static void fill(Screen *s, Cell *line, int from, int to, int selective) {
   Cell blank = {.fg = s->pen.fg, .bg = s->pen.bg};
   for (int c = from; c < to; c++)
@@ -123,6 +335,11 @@ static int scrollrect(VTermRect r, int downward, int rightward, void *user) {
   if (!clamp(s, &r))
     return 1;
   int height = r.end_row - r.start_row;
+  // Text scrolled off the top of the primary screen goes into history.
+  if (!s->alternate && !rightward && !r.start_row && !r.start_col &&
+      r.end_col == s->cols)
+    for (int row = 0; row < downward && row < height; row++)
+      remember(s, s->lines[row], s->cols);
   if (rightward || r.start_col || r.end_col != s->cols ||
       abs(downward) >= height) {
     vterm_scroll_rect(r, downward, rightward, moverect, erase, s);
@@ -234,16 +451,25 @@ static VTermLineInfo *line_info(int rows) {
   return allocate(rows < 1024 ? 1024 : rows, sizeof(VTermLineInfo));
 }
 
+static int clear_history(void *user) {
+  Screen *s = user;
+  forget(s);
+  damage(s, 0, s->rows);
+  return 1;
+}
+
 // Resizes one buffer and returns how many rows left at the top. Text stays at
 // the top unless the cursor or content would fall off the bottom.
-static int reshape(Cell ***lines, VTermLineInfo **info, int rows, int cols,
-                   int new_rows, int new_cols, int cursor) {
+static int reshape(Screen *keep, Cell ***lines, VTermLineInfo **info, int rows,
+                   int cols, int new_rows, int new_cols, int cursor) {
   int used = rows;
   while (used > cursor + 1 && blank_line((*lines)[used - 1], cols))
     used--;
   int drop = used > new_rows ? used - new_rows : 0;
   if (cursor >= 0 && drop > cursor)
     drop = cursor;
+  for (int r = 0; keep && r < drop; r++)
+    remember(keep, (*lines)[r], cols);
   Cell **next = buffer(new_rows, new_cols);
   int width = cols < new_cols ? cols : new_cols;
   for (int r = 0; r < new_rows && r + drop < rows; r++)
@@ -263,11 +489,11 @@ static int resize(int rows, int cols, VTermStateFields *fields, void *user) {
   Screen *s = user;
   VTermLineInfo **info = (VTermLineInfo **)fields->lineinfos;
   int active = s->alternate ? 1 : 0;
-  int drop = reshape(&s->lines, &info[active], s->rows, s->cols, rows, cols,
-                     fields->pos.row);
+  int drop = reshape(active ? NULL : s, &s->lines, &info[active], s->rows,
+                     s->cols, rows, cols, fields->pos.row);
   if (s->alternate) {
     s->other = s->lines;
-    reshape(&s->primary, &info[0], s->rows, s->cols, rows, cols, -1);
+    reshape(s, &s->primary, &info[0], s->rows, s->cols, rows, cols, -1);
   } else {
     // The unused alternate line information only needs the new length.
     free(info[1]);
@@ -293,7 +519,8 @@ static const VTermStateCallbacks callbacks = {.putglyph = putglyph,
                                               .setpenattr = setpenattr,
                                               .settermprop = settermprop,
                                               .bell = bell,
-                                              .resize = resize};
+                                              .resize = resize,
+                                              .sb_clear = clear_history};
 
 Screen *screen_new(VTerm *vt, int rows, int cols) {
   Screen *s = allocate(1, sizeof *s);
@@ -311,6 +538,8 @@ void screen_free(Screen *s) {
     return;
   release(s->lines, s->rows);
   release(s->primary, s->rows);
+  forget(s);
+  free(s->decoded);
   free(s);
 }
 
@@ -361,8 +590,8 @@ static int same_style(const Cell *a, const Cell *b) {
          a->fg == b->fg && a->bg == b->bg;
 }
 
-void screen_emit(const Screen *s, int row) {
-  const Cell *line = s->lines[row];
+void screen_emit(Screen *s, int row) {
+  const Cell *line = screen_line(s, row);
   // A blank tail becomes one erase sequence instead of a run of spaces.
   int end = s->cols;
   const Cell *last = &line[end - 1];
@@ -376,7 +605,7 @@ void screen_emit(const Screen *s, int row) {
   const Cell *style = NULL;
   for (int c = 0; c < end; c++) {
     const Cell *x = &line[c];
-    uint32_t u = x->glyph & CELL_CHAR;
+    uint32_t u = shown(line, c, s->cols);
     if (u == CELL_TAIL)
       continue;
     if (!style || !same_style(style, x)) {
