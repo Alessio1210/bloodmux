@@ -121,11 +121,16 @@ static int wait_client(int s) {
   fflush(stdout);
   return 0;
 }
+static char executable[PATH_MAX];
+static int resume_server(int fd);
 int bm_start(const char *path, size_t n) {
   if (tcgetattr(0, &cooked) || !isatty(1) || n >= sizeof addr.sun_path)
     return -1;
   memcpy(addr.sun_path, path, n);
   signal(SIGPIPE, SIG_IGN);
+  if(readlink("/proc/self/exe",executable,sizeof executable-1)<0) executable[0]=0;
+  const char *resume=getenv("BLOODMUX_RESUME_V1");
+  if(resume)return resume_server(atoi(resume));
   int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (!connect(s, (void *)&addr, sizeof addr))
     return wait_client(s);
@@ -581,6 +586,7 @@ int bm_focus(int id, const int32_t *tree, size_t n) {
     out("\033[?2004h");
   return fit;
 }
+#include "runtime.inc"
 // Positive events above 255 represent resize, reconnect or a closed PTY.
 int bm_event(int pass) {
   static unsigned char pending[4096];
@@ -597,13 +603,17 @@ int bm_event(int pass) {
       bm_input(active, (char *)pending + from, off - from);
       continue;
     }
+    static time_t last;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    if(last!=now.tv_sec){last=now.tv_sec;return 257;}
     struct pollfd empty[3], *f = fds ? fds : empty;
     f[0] = (struct pollfd){listener, POLLIN, 0};
     f[1] = (struct pollfd){client, POLLIN, 0};
     f[2] = (struct pollfd){client < 0 ? -1 : 0, POLLIN, 0};
     for (int i = 0; i < capacity; i++)
       f[i + 3] = (struct pollfd){panes[i].vt ? panes[i].fd : -1, POLLIN, 0};
-    if (poll(f, capacity + 3, client < 0 ? -1 : 150) < 0)
+    if (poll(f, capacity + 3, client < 0 ? 1000 : 150) < 0)
       continue;
     int joined = 0;
     if (f[1].revents)

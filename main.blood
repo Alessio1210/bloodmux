@@ -1,6 +1,10 @@
 namespace bloodmux
 
 priv extern service Native {
+    priv fn cwd(id:i32, mut buf:[u8]) -> u64 = "bm_cwd";
+    priv fn discard(id:i32) = "bm_discard";
+    priv fn upgrade(data:[u8]) -> i32 = "bm_upgrade";
+    priv fn ready(fd:i32) = "bm_ready";
     priv fn start(path: [u8]) -> i32 = "bm_start";
     priv fn output(data: [u8]) = "bm_output";
     priv fn size() -> u64 = "bm_size";
@@ -25,6 +29,9 @@ priv struct Tab {
 
 priv struct App {
     home: str
+    last_save: str = ""
+    pick: u64 = 0
+    config: str = ""
     state: str
     root: str
     shell: str
@@ -257,6 +264,8 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
     let w = size % 65536
     if w < 40 || h < 12 { Native.output(std.bytes.of_str("Resize to 40 x 12"))
         return }
+    if a.mode == "Find" { Native.output(std.bytes.of_str(finder(a,w,h)))
+        return }
     let blue = "\x1b[38;5;111m"
     let dim = "\x1b[38;5;245m"
     let white = "\x1b[1;97m"
@@ -328,7 +337,7 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
             }
         }
     }
-    let help = if a.mode == "home" { "↑↓ select  r rename  dd trash  Enter open  c new  o existing  : commands  q quit" } else if a.mode == ":" { "Tab complete   Enter run   Esc cancel   opws [name]   nvim   agent   notes" } else if a.mode == "Folder" { "Tab complete folder   Enter open   Esc cancel" } else if a.mode == "Trash? [y/N]" { "y move folder to Trash   Esc cancel" } else { "Enter confirm   Esc cancel" }
+    let help = if a.mode == "home" { "↑↓ select  / find  r rename  dd trash  Enter open  c new  o existing  : commands  q quit" } else if a.mode == ":" { "Tab complete   Enter run   Esc cancel   opws [name]   nvim   agent   notes" } else if a.mode == "Folder" { "Tab complete folder   Enter open   Esc cancel" } else if a.mode == "Trash? [y/N]" { "y move folder to Trash   Esc cancel" } else { "Enter confirm   Esc cancel" }
     if scrolling { screen.push("$reset\x1b[${h-2};1H\x1b[K") }
     else { screen.push("$reset\x1b[${h};2H${dim}${clip(help,w-3)}$reset\x1b[${h-2};3H${blue}${clip(a.message,w-5)}$reset") }
     if a.mode != "home" {
@@ -349,7 +358,7 @@ priv fn completions(line: str, labels: Vec<str>) -> Vec<str> {
             }
         }
     } else {
-        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach"] {
+        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach","find","restore","save","upgrade","template"] {
             if cmd.starts_with(line) { matches.push(cmd.clone()) }
         }
     }
@@ -644,11 +653,28 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs }
         }
         a.message = "Unknown project"
     } else if cmd == "detach" { Native.detach() }
+    else if cmd == "find" { a.pick = 0
+        prompt(mut a,"Find") }
+    else if cmd == "save" {
+        let data = snapshot(a)
+        if a.tabs.is_empty() { a.message = "Nothing to save" }
+        else if (try std.sys.Fs.write_atomic("${a.state}/saved",std.bytes.of_str(data))) is .Err(_) { a.message = "Save failed" }
+        else { a.message = "Session saved" }
+    }
+    else if cmd == "restore" {
+        let file = if words.len() > 1 && words[1] == "saved" { "saved" } else { "last" }
+        restore(mut a,std.sys.Fs.read_text("${a.state}/$file") ?? "",false)
+    }
+    else if cmd == "upgrade" {
+        if a.config_id >= 0 { a.message = "Close the config buffer first" }
+        else if Native.upgrade(std.bytes.of_str(snapshot(a))) != 1 { a.message = "Upgrade failed. Original server retained." }
+    }
     else if cmd == "config" { edit_config(mut a) }
     else if cmd == "github" { launch(mut a,"GitHub","@login","") }
     else if cmd == "new" { prompt(mut a,"Project name") }
     else if cmd == "open" { prompt(mut a,"Folder") }
     else if a.selected == 0 { a.message = "Select a project first" }
+    else if cmd == "template" { workspace_template(mut a,if words.len()>1 { words[1].clone() } else { "dev" }) }
     else if cmd == "next" || cmd == "prev" { cycle(mut a,cmd == "prev") }
     else if cmd == "tab" || cmd == "newtab" { let shell = a.shell.clone()
         launch(mut a,short(shell),shell,"") }
@@ -757,7 +783,7 @@ pub fn main() -> u8 {
             std.os.write_stderr(std.bytes.of_str("Choose three distinct, unused single keys for split_vertical, split_horizontal and switch_pane\n"))
             return 1
         }
-        let a = App { home: home.clone(), state: state.clone(), root: root.clone(),
+        let a = App { config: config.clone(), home: home.clone(), state: state.clone(), root: root.clone(),
             shell: setting(config,"shell",std.os.env("SHELL") ?? "/bin/bash"),
             editor: setting(config,"editor","nvim"),
             vertical: vertical.byte(0).to_i32(), horizontal: horizontal.byte(0).to_i32(),
@@ -782,6 +808,12 @@ pub fn main() -> u8 {
                 a.projects.push(path.clone())
             }
         }
+        if start > 1 {
+            let state_fd = start - 2
+            let previous = std.sys.Fs.read_text("/proc/self/fd/$state_fd") ?? ""
+            restore(mut a,previous,true)
+            Native.ready(state_fd)
+        }
         draw(mut a)
         let candidates: Vec<str> = []
         let index: u64 = 0
@@ -792,6 +824,24 @@ pub fn main() -> u8 {
         let mouse_button: i32 = 0
         loop {
             let k = Native.event(if a.mode == "term" && !prefix && a.edit.is_empty() { a.leader } else { -1 })
+            if k == 257 || k == 300 + a.config_id && a.config_id >= 0 {
+                let latest = std.sys.Fs.read_text("$home/.config/bloodmux/config") ?? a.config.clone()
+                if latest != a.config { reload_config(mut a,latest) }
+                if k == 257 {
+                    if !a.tabs.is_empty() {
+                        let data = snapshot(a)
+                        if data != a.last_save {
+                            if (try std.sys.Fs.write_atomic("$state/last",std.bytes.of_str(data))) is .Ok(_) { a.last_save = data.clone() }
+                        }
+                    }
+                    continue
+                }
+            }
+            if k < 256 && a.mode == "Find" {
+                find_key(mut a,k)
+                draw(mut a)
+                continue
+            }
             if k < 256 && !a.edit.is_empty() {
                 let moving = a.edit == "Move pane"
                 edit_tab(mut a,k)
@@ -924,6 +974,7 @@ pub fn main() -> u8 {
                     continue
                 }
                 match k {
+                    102 => command(mut a,"find"),
                     58 => prompt(mut a,":"),
                     99 => command(mut a,"tab"),
                     110 => cycle(mut a,false),
@@ -968,6 +1019,7 @@ pub fn main() -> u8 {
                     continue
                 }
                 else if k == 13 { open_project(mut a) }
+                else if k == 47 { command(mut a,"find") }
                 else if k == 99 { prompt(mut a,"Project name") }
                 else if k == 111 { prompt(mut a,"Folder") }
                 else if k == 103 { command(mut a,"github") }

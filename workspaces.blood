@@ -1,0 +1,266 @@
+namespace bloodmux
+
+priv fn score(query: str, value: str) -> u64 {
+    let source = std.text.ascii_lower_str(value)
+    let key = std.text.ascii_lower_str(query)
+    let at: u64 = 0
+    let cost: u64 = 0
+    for i in 0..key.len() {
+        let start = at
+        while at < source.len() && source.byte(at) != key.byte(i) { at += 1 }
+        if at == source.len() { return std.u64.MAX }
+        cost += (at-start) * 2
+        if at != start { cost += 5 }
+        at += 1
+    }
+    cost
+}
+
+priv struct Hit {
+    caption: str
+    rank: u64
+    project: u64 = 0
+    pane: i32 = -1
+    action: str = ""
+}
+
+priv fn hits(a: App) -> Vec<Hit> {
+    let found: Vec<Hit> = []
+    for i in 1..a.labels.len() {
+        if a.labels[i].is_empty() { continue }
+        let name = a.labels[i].clone()
+        let rank = score(a.line,name)
+        if rank != std.u64.MAX {
+            found.push(Hit { caption: "project  $name", rank, project: i })
+        }
+        let n: u64 = 0
+        for t in a.tabs {
+            if t.project != i { continue }
+            n += 1
+            let p: u64 = 0
+            for id in t.tree {
+                if id < 0 { continue }
+                p += 1
+                let caption = "${t.title}  $name  $n.$p"
+                let r = score(a.line,caption)
+                if r != std.u64.MAX {
+                    found.push(Hit { caption: "pane     $caption", rank: r, project: i, pane: id })
+                }
+            }
+        }
+    }
+    for cmd in completions("",a.labels) {
+        let rank = score(a.line,cmd)
+        if rank != std.u64.MAX && cmd != "find" && cmd != "upgrade" && cmd != "save" {
+            found.push(Hit { caption: "command  :$cmd", rank, action: cmd.clone() })
+        }
+    }
+    found.sort_by_key { h => h.rank }
+    found
+}
+
+priv fn finder(a: App, w: u64, h: u64) -> str {
+    let items = hits(a)
+    let rows = h - 7
+    let first = viewport(0,a.pick,rows,items.len())
+    let out = "\x1b[2;3H\x1b[1;97mFind   \x1b[0m${clip(a.line,w-12)}▏"
+    for i in first..items.len() {
+        if i >= first + rows { break }
+        let color = if a.pick == i { "\x1b[1;38;5;111m›" } else { "\x1b[0m " }
+        out.push("\x1b[${4+i-first};3H$color ${clip(items[i].caption,w-6)}")
+    }
+    if items.is_empty() { out.push("\x1b[4;5HNo matches") }
+    out.push("\x1b[0m\x1b[${h-1};3H↑↓ select   Enter open   Esc cancel")
+    out
+}
+
+priv fn reload_config(mut a: App, config: str) needs { std.os.Libc, std.sys.Env } {
+    let leader = setting(config,"leader","b")
+    let v = setting(config,"split_vertical","+")
+    let h = setting(config,"split_horizontal","-")
+    let o = setting(config,"switch_pane","o")
+    let root = setting(config,"root","${a.home}/projects").replace("~/","${a.home}/")
+    if leader.len() != 1 || !std.text.is_ascii_lower(leader.byte(0)) ||
+        !split_key(v) || !split_key(h) || !split_key(o) || v == h || h == o || v == o ||
+        !root.starts_with("/") || (try std.os.mkdir_all(root)) is .Err(_) {
+        a.message = "Invalid config. Previous settings kept."
+        return
+    }
+    a.root = root.clone()
+    a.shell = setting(config,"shell",std.os.env("SHELL") ?? "/bin/bash")
+    a.editor = setting(config,"editor","nvim")
+    a.leader = leader.byte(0).to_i32() & 31
+    a.vertical = v.byte(0).to_i32()
+    a.horizontal = h.byte(0).to_i32()
+    a.switch_pane = o.byte(0).to_i32()
+    a.config = config.clone()
+}
+
+test "finder ranks contiguous matches before scattered letters" {
+    assert score("BM","bMux") < score("bm","bloodmux")
+    assert score("bx","bash") == std.u64.MAX
+}
+
+priv fn find_key(mut a: App, k: i32) needs { Native, std.os.Libc, std.sys.Fs } {
+    if k == 27 || k == 3 {
+        a.mode = if a.current >= 0 { "term" } else { "home" }
+    } else if k == 13 {
+        let items = hits(a)
+        if a.pick >= items.len() { return }
+        let item = items[a.pick]
+        a.mode = "home"
+        if !item.action.is_empty() { command(mut a,item.action)
+            return }
+        a.selected = item.project
+        if item.pane < 0 { open_project(mut a)
+            return }
+        for i in 0..a.tabs.len() {
+            if a.tabs[i].tree.contains(item.pane) {
+                a.tabs[i].id = item.pane
+                a.current = item.pane
+                a.mode = "term"
+                return
+            }
+        }
+    } else if k == 9 || k == 14 || k == 16 {
+        let count = hits(a).len()
+        if count > 0 { a.pick = (a.pick + if k == 16 { count - 1 } else { 1 }) % count }
+    } else {
+        a.pick = 0
+        if (k == 127 || k == 8) && !a.line.is_empty() { a.line = a.line[0..a.line.len()-1].clone() }
+        else if k >= 32 && k < 127 && a.line.len() < 128 { a.line.push(std.text.from_utf8([k.to_u8()]) ?? "") }
+    }
+}
+
+priv fn workspace_template(mut a: App, name: str) needs { Native, std.sys.Fs } {
+    if !valid(name) { a.message = "Use :template NAME"
+        return }
+    let spec = setting(a.config,"template.$name","")
+    if spec.is_empty() { a.message = "Unknown template"
+        return }
+    let tabs = spec.split(",")
+    for group in tabs {
+        let parts = group.trim().split(" ")
+        for i in 0..parts.len() {
+            let item = parts[i]
+            if i % 2 == 0 && (item == "shell" || item == "nvim" || item == "agent" || item == "test") { continue }
+            if i % 2 == 1 && (item == "+" || item == "-") && i+1 < parts.len() { continue }
+            a.message = "Invalid template: $name"
+            return
+        }
+    }
+    for group in tabs {
+        let parts = group.trim().split(" ")
+        let tree: Vec<i32> = []
+        let id: i32 = -1
+        for i in 0..parts.len() {
+            if i % 2 == 1 { continue }
+            let item = parts[i]
+            let agent = setting(a.config,"agent","codex")
+            let cmd = match item {
+                "agent" => agent.clone(),
+                "nvim" => a.editor.clone(),
+                "test" => setting(a.config,"test_runner","make"),
+                _ => a.shell.clone()
+            }
+            let arg = if item == "agent" && short(agent) == "codex" && setting(a.config,"codex_yolo","false") == "true" { "--yolo" }
+                else if item == "test" { setting(a.config,"test_arg","test") }
+                else if item == "nvim" { "." } else { "" }
+            let next = Native.spawn(std.bytes.of_str(a.projects[a.selected]),std.bytes.of_str(cmd),std.bytes.of_str(arg))
+            if next < 0 { a.message = "Could not open all template panes"
+                break }
+            if i == 0 { tree.push(next) }
+            else { tree = branch(tree,id,next,if parts[i-1] == "+" { -1 } else { -2 },false) }
+            id = next
+        }
+        if id < 0 { return }
+        a.tabs.push(Tab { id, tree: move tree, project: a.selected, title: parts[0].clone() })
+        a.current = id
+        a.mode = "term"
+    }
+}
+
+priv fn cwd(id: i32) -> str needs { Native } {
+    let buf: Vec<u8> = Vec.filled(4096,0)
+    let n = Native.cwd(id,mut buf.items.slice_mut(0,4096))
+    if n == 0 { return "" }
+    std.text.from_utf8(buf.slice(0,n)) ?? ""
+}
+
+priv fn snapshot(a: App) -> str needs { Native } {
+    let out = "BM1\t${a.selected}\t${a.current}\n"
+    for t in a.tabs {
+        if t.project == 0 || !valid_record(t.title) { continue }
+        out.push("${t.project}\t${t.id}\t${t.title}")
+        for id in t.tree {
+            let path = if id < 0 { "" } else { cwd(id) }
+            let dir = if valid_record(path) { path.clone() } else { "" }
+            out.push("\t$id:$dir")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn valid_record(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) < 32 || s.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn restore(mut a: App, data: str, live: bool) needs { Native } {
+    if !a.tabs.is_empty() { a.message = "Restore requires an empty session"
+        return }
+    let lines = data.lines()
+    if lines.is_empty() || !lines[0].starts_with("BM1\t") { a.message = "No saved session"
+        return }
+    let header = lines[0].split("\t")
+    if header.len() != 3 { return }
+    let focus = std.num.parse_i32(header[2]) ?? -1
+    let selected = std.num.parse_u64(header[1]) ?? 0
+    if selected < a.labels.len() && !a.labels[selected].is_empty() { a.selected = selected }
+    for j in 1..lines.len() {
+        let fields = lines[j].split("\t")
+        if fields.len() < 4 || !valid_record(fields[2]) { continue }
+        let project = std.num.parse_u64(fields[0]) ?? 0
+        if project >= a.projects.len() || (!live && (project == 0 || a.labels[project].is_empty())) { continue }
+        let wanted = std.num.parse_i32(fields[1]) ?? -1
+        let needed: i32 = 1
+        let nodes: Vec<i32> = []
+        let dirs: Vec<str> = []
+        for i in 3..fields.len() {
+            let field = fields[i]
+            let sep = field.find(":") ?? field.len()
+            if sep >= field.len() || needed <= 0 { break }
+            let id = std.num.parse_i32(field[0..sep]) ?? -3
+            if id < -2 { break }
+            needed += if id < 0 { 1 } else { -1 }
+            nodes.push(id)
+            dirs.push(field[sep+1..field.len()].clone())
+        }
+        if needed != 0 || nodes.len()+3 != fields.len() || wanted < 0 || !nodes.contains(wanted) { continue }
+        let current = wanted
+        if !live {
+            let spawned: Vec<i32> = []
+            for i in 0..nodes.len() {
+                if nodes[i] < 0 { continue }
+                let dir = if dirs[i].starts_with("/") && Native.dir(std.bytes.of_str(dirs[i]),0) == 1 { dirs[i].clone() } else { a.projects[project].clone() }
+                let id = Native.spawn(std.bytes.of_str(dir),std.bytes.of_str(a.shell),[])
+                if id < 0 {
+                    for pending in spawned { Native.discard(pending) }
+                    a.message = "Restore stopped: no free terminal"
+                    return
+                }
+                spawned.push(id)
+                if nodes[i] == wanted { current = id }
+                nodes[i] = id
+            }
+        }
+        a.tabs.push(Tab { id: current, project, title: fields[2].clone(), tree: move nodes })
+        if wanted == focus { a.selected = project
+            a.current = current
+            a.mode = "term" }
+    }
+    a.message = "Restored ${a.tabs.len()} tabs"
+}
