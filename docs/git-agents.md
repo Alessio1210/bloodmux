@@ -116,37 +116,9 @@ Git commands run while you wait, and terminal output pauses meanwhile: at most
 half a second for the dashboard line, ten seconds for the view and one minute
 for creating a worktree.
 
-## Memory and idle CPU compared with tmux
+## Performance
 
-```sh
-blood build --release -o bloodmux
-python3 benchmarks/resources.py
-python3 benchmarks/resources.py --panes 16 --lines 2000 --idle 30 --repeat 5 --json
-```
-
-Linux and tmux are required. Each run uses a temporary `HOME`, a private tmux
-socket and live `/bin/sh` panes on a pseudo terminal, and stops only processes
-carrying that `HOME`. It reports PSS and private memory of the multiplexer
-server and attached client, CPU time from `/proc/PID/task/*/schedstat` and
-voluntary context switches per second, attached and detached. Pane shells are
-excluded.
-
-The comparison is not feature for feature: tmux keeps scrollback and Bloodmux
-does not, which affects memory as `--lines` grows. Idle CPU values are close to
-the measurement floor, so compare several runs on a quiet machine.
-
-Sample on one machine, 8 panes with 500 lines each, tmux 3.8a:
-
-| Measure | Bloodmux | tmux |
-| --- | --- | --- |
-| Attached server PSS | 2.2 MiB | 3.0 MiB |
-| Detached server PSS | 2.5 MiB | 3.5 MiB |
-| Attached idle CPU | 0.021% | 0.004% |
-| Detached idle CPU | 0.009% | 0.000% |
-| Attached wakeups per second | 6.7 | 0.1 |
-
-Bloodmux wakes more often because an attached server polls for terminal size
-changes every 150 ms. A detached one wakes once a second to save the layout.
+See [benchmarks.md](benchmarks.md).
 
 ## Tests
 

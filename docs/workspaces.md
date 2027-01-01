@@ -58,25 +58,6 @@ Limits:
 * Agents started before an upgrade report "exit status unknown" when they end.
 * Input typed during the handover may be lost.
 
-## Throughput and latency compared with tmux
+## Performance
 
-```sh
-blood build --release -o bloodmux
-python3 benchmarks/throughput.py
-python3 benchmarks/throughput.py --megabytes 64 --samples 1000 --repeat 5 --json
-```
-
-Each run uses a temporary `HOME`, a private tmux socket, one live `/bin/sh` pane
-and a 100 by 30 pseudo terminal. Throughput is the time until the client shows
-the end of a `cat`. Latency is the time from writing a key to its echo.
-
-Sample on one machine, tmux 3.8a:
-
-| Measure | Bloodmux | tmux |
-| --- | --- | --- |
-| Output throughput | 18 MiB/s | 41 MiB/s |
-| Echo latency, median | 0.06 ms | 0.08 ms |
-| Echo latency, 95th percentile | 0.09 ms | 0.29 ms |
-
-Bloodmux repaints after every read, which costs throughput on large output.
-Memory and idle CPU are covered in [git-agents.md](git-agents.md).
+See [benchmarks.md](benchmarks.md).

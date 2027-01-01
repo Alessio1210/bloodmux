@@ -21,6 +21,14 @@ from resources import ROOT, processes, start_bloodmux, start_tmux
 # Characters that do not occur in terminal control sequences or status lines.
 KEYS = '@%&^'
 
+PAYLOADS = {
+    'plain': b'0123456789 abcdefghijklmnopqrstuvwxyz the quick brown fox jumps over\n',
+    # Compiler and test output: frequent color changes.
+    'color': b''.join(b'\x1b[%dmword%d\x1b[0m ' % (31 + i % 6, i) for i in range(10)) + b'\n',
+    'short': b'ok\n',
+    'unicode': '│ Ünïcode 漢字テキスト ✓ ── done\n'.encode(),
+}
+
 
 def wait_for(client, needle, timeout=120):
     deadline = time.monotonic() + timeout
@@ -67,7 +75,7 @@ def measure(name, args):
                'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8',
                'XDG_CONFIG_HOME': str(home / '.config'), 'PS1': '$ '}
         payload = home / 'payload'
-        line = b'0123456789 abcdefghijklmnopqrstuvwxyz the quick brown fox jumps over\n'
+        line = PAYLOADS[args.payload]
         payload.write_bytes(line * (args.megabytes * (1 << 20) // len(line)))
         client = None
         try:
@@ -93,6 +101,7 @@ def main():
     parser.add_argument('--megabytes', type=int, default=16, help='output size for throughput')
     parser.add_argument('--samples', type=int, default=200, help='keystrokes for latency')
     parser.add_argument('--repeat', type=int, default=3)
+    parser.add_argument('--payload', choices=sorted(PAYLOADS), default='plain')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
     if min(args.megabytes, args.samples, args.repeat) < 1:
@@ -109,10 +118,10 @@ def main():
                       for key in runs[name][0]} for name in names}
     version = subprocess.check_output([args.tmux, '-V'], text=True).strip()
     if args.json:
-        print(json.dumps({'megabytes': args.megabytes, 'samples': args.samples,
+        print(json.dumps({'payload': args.payload, 'megabytes': args.megabytes, 'samples': args.samples,
                           'repeat': args.repeat, 'tmux': version, 'results': results}, indent=2))
         return
-    print(f'{args.megabytes} MiB output, {args.samples} keystrokes, '
+    print(f'{args.megabytes} MiB {args.payload} output, {args.samples} keystrokes, '
           f'median of {args.repeat}, {version}\n')
     print(f'{"":30}{"bloodmux":>12}{"tmux":>12}')
     for key, label in [('throughput_mib_s', 'output throughput (MiB/s)'),

@@ -33,6 +33,8 @@ def parse_args():
     parser.add_argument('--idle', type=float, default=10.0, help='seconds of CPU sampling')
     parser.add_argument('--settle', type=float, default=2.0)
     parser.add_argument('--repeat', type=int, default=3)
+    parser.add_argument('--tmux-history', type=int, default=2000,
+                        help='tmux history-limit; 0 matches Bloodmux, which keeps none')
     parser.add_argument('--json', action='store_true', help='print machine readable results')
     args = parser.parse_args()
     if args.panes < 1 or args.repeat < 1 or args.idle <= 0 or args.lines < 0:
@@ -179,7 +181,9 @@ def start_bloodmux(args, home, env):
 def start_tmux(args, home, env):
     socket = str(home / 'tmux.sock')
     config = home / 'tmux.conf'
-    config.write_text('set -g default-shell /bin/sh\nset -g default-command /bin/sh\n')
+    history = getattr(args, 'tmux_history', 2000)
+    config.write_text('set -g default-shell /bin/sh\nset -g default-command /bin/sh\n'
+                      f'set -g history-limit {history}\n')
     base = [args.tmux, '-S', socket, '-f', str(config)]
 
     def tmux(*command):
@@ -254,6 +258,7 @@ def main():
             runs[name].append(measure(name, args))
     results = {name: median(runs[name]) for name in names}
     report = {'panes': args.panes, 'lines_per_pane': args.lines, 'idle_seconds': args.idle,
+              'tmux_history': args.tmux_history,
               'repeat': args.repeat, 'size': f'{COLS}x{ROWS}', 'kernel': os.uname().release,
               'tmux': subprocess.check_output([args.tmux, '-V'], text=True).strip(),
               'results': results}
@@ -261,7 +266,7 @@ def main():
         print(json.dumps(report, indent=2))
         return
     print(f'{args.panes} live panes, {args.lines} lines each, {COLS}x{ROWS}, '
-          f'median of {args.repeat}, {report["tmux"]}')
+          f'median of {args.repeat}, {report["tmux"]} with history-limit {args.tmux_history}')
     print('Multiplexer processes only; the pane shells are excluded.\n')
     print(f'{"":34}{"bloodmux":>12}{"tmux":>12}')
     rows = []

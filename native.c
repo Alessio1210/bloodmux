@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "git_agents.h"
+#include "screen.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -20,9 +21,9 @@
 typedef struct {
   int fd;
   VTerm *vt;
-  VTermScreen *screen;
-  int top, bottom, cursor, shape, paste;
-  int visible, x, y, alternate;
+  Screen *screen;
+  int paste, dirty;
+  int visible, x, y;
   struct winsize area;
   GaAgent agent;
 } Pane;
@@ -30,6 +31,8 @@ static Pane *panes;
 static struct pollfd *fds;
 static int capacity;
 static int active = -1, listener = -1, client = -1;
+// Set once the attached client reports size changes itself.
+static int notified;
 static struct winsize size;
 static struct termios cooked;
 static struct sockaddr_un addr = {.sun_family = AF_UNIX};
@@ -90,6 +93,9 @@ static int attach(int s) {
   dup2(tty, 2);
   close(tty);
   client = s;
+  notified = 0;
+  // Ask the client to report size changes, so that the server need not poll.
+  write(s, "R", 1);
   out("\033[?1049h\033[?25l");
   return 0;
 }
@@ -104,6 +110,12 @@ static void detach(void) {
   client = -1;
   active = -1;
 }
+static int report_to = -1;
+static void resized(int signal) {
+  int saved = errno;
+  write(report_to, "W", 1);
+  errno = saved;
+}
 static int wait_client(int s) {
   struct termios raw = cooked;
   cfmakeraw(&raw);
@@ -111,7 +123,20 @@ static int wait_client(int s) {
     return -1;
   char b = 0;
   if (transfer(s, 1) > 0)
-    while (read(s, &b, 1) < 0 && errno == EINTR) {
+    for (;;) {
+      char next;
+      ssize_t k = read(s, &next, 1);
+      if (k < 0 && errno == EINTR)
+        continue;
+      if (k != 1)
+        break;
+      b = next;
+      if (next != 'R')
+        break;
+      report_to = s;
+      struct sigaction action = {.sa_handler = resized};
+      sigaction(SIGWINCH, &action, NULL);
+      write(s, "W", 1);
     }
   tcsetattr(0, TCSANOW, &cooked);
   if (b == '!') {
@@ -130,6 +155,9 @@ int bm_start(const char *path, size_t n) {
     return -1;
   memcpy(addr.sun_path, path, n);
   signal(SIGPIPE, SIG_IGN);
+  // One write per frame rather than one per 4 KiB.
+  static char frames[1 << 16];
+  setvbuf(stdout, frames, _IOFBF, sizeof frames);
   // Read at startup: after an install this path names the new binary.
   if (readlink("/proc/self/exe", executable, sizeof executable - 1) < 0)
     executable[0] = 0;
@@ -276,7 +304,7 @@ static void place(Pane *a, Box box) {
     return;
   a->area = w;
   ioctl(a->fd, TIOCSWINSZ, &w);
-  vterm_set_size(a->vt, w.ws_row, w.ws_col);
+  screen_resize(a->screen, w.ws_row, w.ws_col);
 }
 
 static int maximum(int x, int y) { return x > y ? x : y; }
@@ -394,38 +422,9 @@ int bm_neighbor(int direction) {
   }
   return best;
 }
-static int damage(VTermRect rect, void *user) {
-  Pane *a = user;
-  if (rect.start_row < a->top)
-    a->top = rect.start_row;
-  if (rect.end_row > a->bottom)
-    a->bottom = rect.end_row;
-  return 1;
-}
-
-static int property(VTermProp prop, VTermValue *value, void *user) {
-  Pane *a = user;
-  if (prop == VTERM_PROP_CURSORVISIBLE)
-    a->cursor = value->boolean;
-  if (prop == VTERM_PROP_CURSORSHAPE)
-    a->shape = value->number;
-  if (prop == VTERM_PROP_ALTSCREEN)
-    a->alternate = value->boolean;
-  return 1;
-}
-
-static int bell(void *user) {
-  ga_bell(&((Pane *)user)->agent);
-  return 1;
-}
-
-static const VTermScreenCallbacks callbacks = {
-    .damage = damage, .settermprop = property, .bell = bell};
-
-// libvterm borrows the address of each callback context.
+// libvterm borrows the address of the agent, which moves when panes grow.
 static void hook(Pane *a) {
-  vterm_screen_set_callbacks(a->screen, &callbacks, a);
-  ga_hook(a->screen, &a->agent);
+  ga_hook(vterm_obtain_state(a->vt), &a->agent);
 }
 
 int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
@@ -453,7 +452,7 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
   }
   Pane *a = &panes[i];
   struct winsize w = content_size();
-  *a = (Pane){.cursor = 1, .area = w};
+  *a = (Pane){.area = w};
   pid_t pid = forkpty(&a->fd, NULL, &cooked, &w);
   if (pid < 0)
     return -1;
@@ -492,17 +491,15 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
   a->agent.pid = pid;
   a->vt = vterm_new(w.ws_row, w.ws_col);
   vterm_set_utf8(a->vt, 1);
-  a->screen = vterm_obtain_screen(a->vt);
+  a->screen = screen_new(a->vt, w.ws_row, w.ws_col);
   hook(a);
-  vterm_screen_set_damage_merge(a->screen, VTERM_DAMAGE_SCREEN);
-  vterm_screen_enable_altscreen(a->screen, 1);
-  vterm_screen_reset(a->screen, 1);
   return i;
 }
 static void release_pane(int id) {
   Pane *a = &panes[id];
   close(a->fd);
   vterm_free(a->vt);
+  screen_free(a->screen);
   *a = (Pane){0};
   if (active == id)
     active = -1;
@@ -576,69 +573,32 @@ int bm_ga_closed(int id, int32_t *code) {
 // Lets views tell a lone Esc key from the start of an arrow key sequence.
 static size_t queued;
 int bm_pending(void) { return queued != 0; }
-static void color(VTermScreen *s, VTermColor c, int bg) {
-  if (bg ? VTERM_COLOR_IS_DEFAULT_BG(&c) : VTERM_COLOR_IS_DEFAULT_FG(&c))
-    return;
-  vterm_screen_convert_color_to_rgb(s, &c);
-  printf("\033[%d;2;%d;%d;%dm", bg ? 48 : 38, c.rgb.red, c.rgb.green,
-         c.rgb.blue);
-}
-static void rune(unsigned u) {
-  if (u < 128)
-    putchar(u);
-  else {
-    int k = u < 2048 ? 1 : u < 65536 ? 2 : 3;
-    putchar((k == 1 ? 192 : k == 2 ? 224 : 240) | (u >> (6 * k)));
-    while (k) {
-      --k;
-      putchar(128 | ((u >> (6 * k)) & 63));
-    }
-  }
-}
 // Paint only modified rows, with all cursor addresses relative to the pane.
 static void paint(Pane *a) {
   struct winsize w = a->area;
+  Screen *s = a->screen;
+  a->dirty = 0;
   if (size.ws_row < 2)
     return;
   printf("\033[?2026h\033[?25l");
-  for (int r = a->top; r < a->bottom && r < w.ws_row; r++) {
+  for (int r = s->top; r < s->bottom && r < w.ws_row; r++) {
     printf("\033[%d;%dH", r + 2 + a->y, 1 + a->x);
-    VTermScreenCell prev = {0};
-    for (int c = 0; c < w.ws_col; c++) {
-      VTermScreenCell x = {0};
-      vterm_screen_get_cell(a->screen, (VTermPos){r, c}, &x);
-      if (x.chars[0] == UINT32_MAX)
-        continue;
-      if (!c || memcmp(&prev.attrs, &x.attrs, sizeof x.attrs) ||
-          !vterm_color_is_equal(&prev.fg, &x.fg) ||
-          !vterm_color_is_equal(&prev.bg, &x.bg)) {
-        printf("\033[0%s%s%s%s%s%sm", x.attrs.bold ? ";1" : "",
-               x.attrs.italic ? ";3" : "", x.attrs.underline ? ";4" : "",
-               x.attrs.reverse ? ";7" : "", x.attrs.strike ? ";9" : "",
-               x.attrs.blink ? ";5" : "");
-        color(a->screen, x.fg, 0);
-        color(a->screen, x.bg, 1);
-        prev = x;
-      }
-      if (!x.chars[0])
-        putchar(' ');
-      else
-        for (int j = 0; j < VTERM_MAX_CHARS_PER_CELL && x.chars[j]; j++)
-          rune(x.chars[j]);
-    }
+    screen_emit(s, r);
   }
-  a->top = w.ws_row;
-  a->bottom = 0;
+  s->top = s->rows;
+  s->bottom = 0;
   // Background output must leave the cursor in the focused pane.
   a = &panes[active];
   VTermPos pos;
   vterm_state_get_cursorpos(vterm_obtain_state(a->vt), &pos);
+  pos.row = minimum(pos.row, a->screen->rows - 1);
+  pos.col = minimum(pos.col, a->screen->cols - 1);
   printf("\033[0m\033[%d;%dH\033[%d q%s\033[?2026l", pos.row + 2 + a->y,
          pos.col + 1 + a->x,
-         a->shape == VTERM_PROP_CURSORSHAPE_BAR_LEFT    ? 6
-         : a->shape == VTERM_PROP_CURSORSHAPE_UNDERLINE ? 4
-                                                        : 2,
-         a->cursor ? "\033[?25h" : "");
+         a->screen->shape == VTERM_PROP_CURSORSHAPE_BAR_LEFT    ? 6
+         : a->screen->shape == VTERM_PROP_CURSORSHAPE_UNDERLINE ? 4
+                                                                : 2,
+         a->screen->cursor ? "\033[?25h" : "");
   fflush(stdout);
 }
 
@@ -655,8 +615,8 @@ int bm_focus(int id, const int32_t *tree, size_t n) {
   int fit = arrange(tree, n, id);
   for (int i = 0; i < capacity; i++)
     if (panes[i].visible) {
-      panes[i].top = 0;
-      panes[i].bottom = panes[i].area.ws_row;
+      panes[i].screen->top = 0;
+      panes[i].screen->bottom = panes[i].area.ws_row;
       paint(&panes[i]);
     }
   if (panes[id].paste)
@@ -664,6 +624,34 @@ int bm_focus(int id, const int32_t *tree, size_t n) {
   return fit;
 }
 #include "runtime.inc"
+static long long now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+// A flood repaints at most every FRAME milliseconds. Returns the wait until a
+// deferred frame is due, or -1 when nothing is waiting.
+#define FRAME 8
+static long long painted;
+static int flush(int immediately) {
+  int waiting = 0;
+  for (int i = 0; i < capacity; i++)
+    waiting |= panes[i].vt && panes[i].dirty;
+  if (!waiting || active < 0)
+    return -1;
+  long long left = painted + FRAME - now_ms();
+  if (!immediately && left > 0)
+    return (int)left;
+  for (int i = 0; i < capacity; i++)
+    if (panes[i].vt && panes[i].dirty && panes[i].visible)
+      paint(&panes[i]);
+    else if (panes[i].vt)
+      panes[i].dirty = 0;
+  painted = now_ms();
+  return -1;
+}
+
 // Positive events above 255 represent resize, reconnect or a closed PTY.
 int bm_event(int pass) {
   static unsigned char pending[4096];
@@ -700,11 +688,22 @@ int bm_event(int pass) {
     f[2] = (struct pollfd){client < 0 ? -1 : 0, POLLIN, 0};
     for (int i = 0; i < capacity; i++)
       f[i + 3] = (struct pollfd){panes[i].vt ? panes[i].fd : -1, POLLIN, 0};
-    if (poll(f, capacity + 3, client < 0 ? 1000 : 150) < 0)
+    // Sleep until the next tick, unless an older client needs size polling.
+    int wait = client < 0 || notified ? 1000 : 150;
+    int frame = flush(0);
+    if (frame >= 0 && frame < wait)
+      wait = frame;
+    if (poll(f, capacity + 3, wait) < 0)
       continue;
     int joined = 0;
-    if (f[1].revents)
-      detach();
+    if (f[1].revents) {
+      char buf[64];
+      ssize_t n = read(client, buf, sizeof buf);
+      if (n > 0)
+        notified = 1;
+      else if (n == 0 || errno != EINTR)
+        detach();
+    }
     if (f[0].revents) {
       int s = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
       if (s >= 0) {
@@ -728,6 +727,15 @@ int bm_event(int pass) {
         Pane *a = &panes[i];
         char buf[32768];
         ssize_t n = read(a->fd, buf, sizeof buf);
+        // A terminal read returns at most 4 KiB, so gather what is queued. The
+        // limit keeps keyboard input and other panes responsive.
+        struct pollfd more = {a->fd, POLLIN, 0};
+        while (n > 0 && n < (ssize_t)sizeof buf && poll(&more, 1, 0) > 0) {
+          ssize_t k = read(a->fd, buf + n, sizeof buf - n);
+          if (k <= 0)
+            break;
+          n += k;
+        }
         if (n < 0 && errno == EINTR)
           continue;
         if (n <= 0) {
@@ -740,8 +748,12 @@ int bm_event(int pass) {
           return 300 + i;
         }
         ga_output(&a->agent);
+        size_t burst = n;
         vterm_input_write(a->vt, buf, n);
-        vterm_screen_flush_damage(a->screen);
+        if (a->screen->bells) {
+          a->screen->bells = 0;
+          ga_bell(&a->agent);
+        }
         size_t k;
         while ((k = vterm_output_read(a->vt, buf, sizeof buf)))
           write_pane(i, buf, k);
@@ -749,12 +761,16 @@ int bm_event(int pass) {
         vterm_keyboard_start_paste(a->vt);
         int paste = vterm_output_read(a->vt, buf, sizeof buf) != 0;
         if (active >= 0 && a->visible) {
-          paint(a);
+          a->dirty = 1;
+          // Small bursts such as key echo never wait for a frame.
+          if (burst < 512)
+            flush(1);
           if (active == i && paste != a->paste)
             out(paste ? "\033[?2004h" : "\033[?2004l");
         }
         a->paste = paste;
       }
+    flush(0);
     if (client >= 0 && f[2].revents) {
       ssize_t n = read(0, pending, sizeof pending);
       if (n > 0) {

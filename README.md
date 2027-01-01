@@ -164,9 +164,11 @@ tests use a temporary home and a local stand-in for GitHub CLI.
 
 [main.blood](main.blood) manages the dashboard, commands, tabs and persistence.
 [git_agents.blood](git_agents.blood) and [workspaces.blood](workspaces.blood)
-hold the features above.
+hold the features above. [screen.c](screen.c) keeps each pane's screen on top of
+libvterm's parser.
 [native.c](native.c) uses Linux PTYs, a Unix socket and libvterm. Bloodmux
 reserves the first row for tabs and renders changed terminal rows below it.
 The virtual screen handles terminal queries and replays tabs on focus changes.
-Some terminal modes, mouse input, graphics and scrollback are limited. See [benchmarks](benchmarks/) for comparisons with tmux: Bloodmux
-uses less memory and echoes keys quickly, but handles large output more slowly.
+Some terminal modes, mouse input, graphics and scrollback are limited. In [our benchmarks](docs/benchmarks.md) against tmux 3.8a, Bloodmux handled
+colored output about 4x faster and its server used 2.5x less memory with eight
+panes. Plain output was about equal. It has no scrollback.

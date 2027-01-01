@@ -205,8 +205,7 @@ with tempfile.TemporaryDirectory() as tmp:
     expect('Close project tabs')
     assert (home / 'projects/alpha').is_dir()
     send('\r\x02:no\t\r')
-    expect('notes.md')
-    expect('hello')
+    assert b'hello' in expect('notes.md')         # one frame, text above status
     send(':q\r')
     expect(' 1 bash ')
     send('exit\r')

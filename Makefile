@@ -17,6 +17,8 @@ test: build
 	blood check
 	blood lint
 	blood test
+	clang -O1 -fsanitize=address,undefined -fno-sanitize-recover tests/screen.c screen.c -o screen-test -lvterm
+	ASAN_OPTIONS=detect_leaks=0 ./screen-test 500
 	python3 tests/session.py
 	python3 -B tests/git_agents.py
 	python3 -B tests/workspaces.py

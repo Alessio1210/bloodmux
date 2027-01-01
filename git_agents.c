@@ -429,8 +429,8 @@ static int osc(int command, VTermStringFragment frag, void *user) {
   return 1;
 }
 static const VTermStateFallbacks fallbacks = {.osc = osc};
-void ga_hook(VTermScreen *screen, GaAgent *a) {
-  vterm_screen_set_unrecognised_fallbacks(screen, &fallbacks, a);
+void ga_hook(VTermState *state, GaAgent *a) {
+  vterm_state_set_unrecognised_fallbacks(state, &fallbacks, a);
 }
 void ga_exit_status(GaAgent *a, int status) {
   a->exited = 1;

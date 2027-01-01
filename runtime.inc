@@ -21,11 +21,11 @@ void bm_discard(int id) {
 // PTYs, socket descriptors and tab metadata. A failed exec leaves it in charge.
 typedef struct {
   uint64_t magic;
-  int sock, tty, slots, ack;
+  int sock, tty, slots, ack, notified;
   struct termios mode;
   struct winsize window;
 } Transfer;
-#define BM_VERSION 0x424d555800000002ULL
+#define BM_VERSION 0x424d555800000003ULL
 static int ack_fd = -1;
 static int exact_read(int fd, void *buf, size_t n) {
   while (n) {
@@ -46,6 +46,7 @@ static int resume_server(int fd) {
   client = h.tty;
   capacity = h.slots;
   ack_fd = h.ack;
+  notified = h.notified;
   size = h.window;
   cooked = h.mode;
   signal(SIGCHLD, SIG_DFL);
@@ -69,14 +70,10 @@ static int resume_server(int fd) {
     if (!p->vt)
       _exit(2);
     vterm_set_utf8(p->vt, 1);
-    p->screen = vterm_obtain_screen(p->vt);
-    p->cursor = 1;
+    p->screen = screen_new(p->vt, p->area.ws_row, p->area.ws_col);
     if (!exact_read(fd, &p->agent, sizeof p->agent))
       _exit(2);
     hook(p);
-    vterm_screen_set_damage_merge(p->screen, VTERM_DAMAGE_SCREEN);
-    vterm_screen_enable_altscreen(p->screen, 1);
-    vterm_screen_reset(p->screen, 1);
     int len;
     if (!exact_read(fd, &len, sizeof len) || len < 0)
       _exit(2);
@@ -132,32 +129,16 @@ static void export_screen(int fd, Pane *p) {
   fflush(stdout);
   if (terminal < 0 || dup2(fd, 1) < 0)
     _exit(2);
-  if (p->alternate)
+  if (p->screen->alternate)
     printf("\033[?1049h");
-  for (int r = 0; r < p->area.ws_row; r++) {
+  for (int r = 0; r < p->screen->rows; r++) {
     printf("\033[%d;1H", r + 1);
-    for (int c = 0; c < p->area.ws_col; c++) {
-      VTermScreenCell x = {0};
-      vterm_screen_get_cell(p->screen, (VTermPos){r, c}, &x);
-      if (x.chars[0] == UINT32_MAX)
-        continue;
-      printf("\033[0%s%s%s%s%s%sm", x.attrs.bold ? ";1" : "",
-             x.attrs.italic ? ";3" : "", x.attrs.underline ? ";4" : "",
-             x.attrs.reverse ? ";7" : "", x.attrs.strike ? ";9" : "",
-             x.attrs.blink ? ";5" : "");
-      color(p->screen, x.fg, 0);
-      color(p->screen, x.bg, 1);
-      if (!x.chars[0])
-        putchar(' ');
-      else
-        for (int j = 0; j < VTERM_MAX_CHARS_PER_CELL && x.chars[j]; j++)
-          rune(x.chars[j]);
-    }
+    screen_emit(p->screen, r);
   }
   VTermPos cur;
   vterm_state_get_cursorpos(vterm_obtain_state(p->vt), &cur);
   printf("\033[0m\033[%d;%dH%s%s", cur.row + 1, cur.col + 1,
-         p->cursor ? "" : "\033[?25l", p->paste ? "\033[?2004h" : "");
+         p->screen->cursor ? "" : "\033[?25l", p->paste ? "\033[?2004h" : "");
   fflush(stdout);
   dup2(terminal, 1);
   close(terminal);
@@ -177,7 +158,7 @@ int bm_upgrade(const char *data, size_t n) {
     if (fd < 0 || state < 0)
       _exit(2);
     Transfer h = {BM_VERSION, listener, client, capacity,
-                  pipefd[1],  cooked,   size};
+                  pipefd[1],  notified, cooked, size};
     inherit(listener);
     inherit(client);
     inherit(pipefd[1]);

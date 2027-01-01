@@ -14,7 +14,7 @@ typedef struct {
 } GaAgent;
 
 // Exit codes are 0-255, 256 + signal, or -1 when unknown.
-void ga_hook(VTermScreen *screen, GaAgent *agent);
+void ga_hook(VTermState *state, GaAgent *agent);
 void ga_bell(GaAgent *agent);
 void ga_output(GaAgent *agent);
 void ga_input(GaAgent *agent);

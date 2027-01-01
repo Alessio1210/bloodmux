@@ -170,8 +170,8 @@ def upgrade(home):
         shutil.copy2(original, fresh)
         fresh.rename(installed)
         term.send('\x02:upgrade\r')
-        term.expect(' 2 ! codex ')                # layout and agent state carry over
-        assert b'38;2;' in term.drain(1.0)        # so do colors
+        frame = term.expect(' 2 ! codex ')        # layout and agent state carry over
+        assert b'38;2;' in frame + term.drain(1.0)  # so do colors
         after = [pid for pid in server_pids(home) if pid != term.pid]
         assert len(after) == 1 and after[0] not in before, (before, after)
         term.send('echo "same-$((KEPT == $$))"\r')

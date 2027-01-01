@@ -131,7 +131,7 @@ def view_and_diff(home):
     term.send('q')
     term.expect('Git · demo')
     term.send('\x1b')                             # a lone Esc goes back
-    term.expect('↑↓ select')
+    term.expect('v git  a agents')                # help shown only on the dashboard
 
     term.send('\r\x02g')                          # from a shell and back again
     term.expect('Git · demo')
