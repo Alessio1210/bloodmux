@@ -84,3 +84,28 @@ Limits:
 ## Performance
 
 See [benchmarks.md](benchmarks.md).
+
+## Mouse controls
+
+In a terminal tab, click a pane to focus it or drag a divider to resize both
+sides. Nested splits keep their minimum size. The wheel scrolls the focused
+pane's history. Use **q** to leave scrollback. Dragged sizes last for the live
+layout and reset on restore or upgrade.
+
+To keep the terminal's own text selection, hold **Shift** while dragging if
+your terminal supports it, or set `mouse = false` in `:config`. Bloodmux
+does not capture the mouse in the global config editor.
+
+Enable `mouse_context = true` to select text for an agent. This is off by
+default because terminal output can contain private data. Drag within one
+pane. Bloodmux joins selected rows with spaces, filters control characters
+and leaves the draft unsent. Keep selections under 8 KiB.
+
+## Download a release
+
+Run `:update` in a writable Linux x86-64 installation. Review the version
+and path and press **y** to install. The updater uses curl, GNU coreutils and
+tar. It checks SHA-256 against the same GitHub release, tests the binary's
+version and atomically replaces the executable. It trusts the GitHub release
+publisher. It skips older or equal versions. Close the update tab with
+**Enter**, then run `:upgrade` to switch the server without closing shells.

@@ -76,11 +76,13 @@ static void forget(Screen *s) {
 
 // The configured limit can change while a pane is alive. Keep the newest lines.
 static void fit_history(Screen *s) {
-  if (s->size == history_limit)
+  if (s->size == history_limit || (s->count < s->size && s->size < history_limit))
     return;
   int keep = s->count < history_limit ? s->count : history_limit;
-  struct HistoryLine **next =
-      history_limit ? allocate(history_limit, sizeof *next) : NULL;
+  // Grow on demand instead of reserving every pointer on the first scroll.
+  int capacity = s->size ? 2 * s->size : 32;
+  if (capacity > history_limit) capacity = history_limit;
+  struct HistoryLine **next = capacity ? allocate(capacity, sizeof *next) : NULL;
   for (int i = 0; i < s->count; i++)
     if (i < s->count - keep)
       free(*slot(s, i));
@@ -88,7 +90,7 @@ static void fit_history(Screen *s) {
       next[i - (s->count - keep)] = *slot(s, i);
   free(s->history);
   s->history = next;
-  s->size = history_limit;
+  s->size = capacity;
   s->first = 0;
   s->count = keep;
   if (s->view > keep)
@@ -591,6 +593,10 @@ static int same_style(const Cell *a, const Cell *b) {
 }
 
 void screen_emit(Screen *s, int row) {
+  screen_highlight(s, row, 0, 0);
+}
+
+void screen_highlight(Screen *s, int row, int from, int until) {
   const Cell *line = screen_line(s, row);
   // A blank tail becomes one erase sequence instead of a run of spaces.
   int end = s->cols;
@@ -600,6 +606,7 @@ void screen_emit(Screen *s, int row) {
     end--;
   int erase_tail = s->cols - end > 8 && !s->reverse &&
                    !(last->glyph & ~CELL_STYLELESS);
+  if (until > end) erase_tail = 0;
   if (!erase_tail)
     end = s->cols;
   const Cell *style = NULL;
@@ -608,8 +615,8 @@ void screen_emit(Screen *s, int row) {
     uint32_t u = shown(line, c, s->cols);
     if (u == CELL_TAIL)
       continue;
-    if (!style || !same_style(style, x)) {
-      sgr(x, s->reverse);
+    if (!style || c == from || c == until || !same_style(style, x)) {
+      sgr(x, s->reverse ^ (c >= from && c < until));
       style = x;
     }
     rune(u ? u : ' ');

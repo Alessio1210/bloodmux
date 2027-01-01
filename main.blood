@@ -1,6 +1,10 @@
 namespace bloodmux
 
 priv extern service Native {
+    priv fn mouse(enabled:i32, context:i32) = "bm_mouse";
+    priv fn save_due() -> i32 = "bm_save_due";
+    priv fn clicked() -> i32 = "bm_clicked";
+    priv fn config_changed(path:[u8]) -> i32 = "bm_config_changed";
     priv fn cwd(id:i32, mut buf:[u8]) -> u64 = "bm_cwd";
     priv fn discard(id:i32) = "bm_discard";
     priv fn upgrade(data:[u8]) -> i32 = "bm_upgrade";
@@ -42,6 +46,8 @@ priv struct App {
     last_save: str = ""
     pick: u64 = 0
     config: str = ""
+    mouse: bool = true
+    mouse_context: bool = false
     state: str
     root: str
     shell: str
@@ -263,6 +269,8 @@ priv fn draw(mut a: App) needs { Native } {
 }
 
 priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
+    Native.mouse(if a.mode == "term" && a.current != a.config_id && a.mouse { 1 } else { 0 },
+                 if a.mouse_context { 1 } else { 0 })
     if a.mode == "git-run" {
         let _ = Native.focus(a.ga.job,[])
         Native.output(std.bytes.of_str("\x1b7\x1b[1;1H Git · Enter to return after completion\x1b8"))
@@ -386,7 +394,7 @@ priv fn completions(line: str, labels: Vec<str>) -> Vec<str> {
             }
         }
     } else {
-        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach","git","diff","agents","wt","find","restore","save","upgrade","template"] {
+        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach","git","diff","agents","wt","find","restore","save","update","upgrade","template"] {
             if cmd.starts_with(line) { matches.push(cmd.clone()) }
         }
     }
@@ -697,6 +705,7 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs }
         let file = if words.len() > 1 && words[1] == "saved" { "saved" } else { "previous" }
         restore(mut a,std.sys.Fs.read_text("${a.state}/$file") ?? "",false)
     }
+    else if cmd == "update" { launch(mut a,"Update","@update","") }
     else if cmd == "upgrade" {
         if a.config_id >= 0 { a.message = "Close the config buffer first" }
         else if Native.upgrade(std.bytes.of_str(snapshot(a))) != 1 { a.message = "Upgrade failed. Original server retained." }
@@ -830,10 +839,12 @@ pub fn main() -> u8 {
             vertical: vertical.byte(0).to_i32(), horizontal: horizontal.byte(0).to_i32(),
             switch_pane: switch_pane.byte(0).to_i32(),
             leader: leader.byte(0).to_i32() & 31, projects: [""], labels: ["+ New Project"], tabs: [] }
+        a.mouse = setting(config,"mouse","true") == "true"
+        a.mouse_context = setting(config,"mouse_context","false") == "true"
         a.ga.summaries = setting(config,"git_summary","true") == "true"
         let args = std.os.args()
         if args.len() > 0 {
-            std.os.write_stderr(std.bytes.of_str("Bloodmux 0.1.0   Run bmux in a terminal. Ctrl+${leader} then : opens commands.\n"))
+            std.os.write_stderr(std.bytes.of_str("Bloodmux 0.2.0   Run bmux in a terminal. Ctrl+${leader} then : opens commands.\n"))
             return 0
         }
         let start = Native.start(std.bytes.of_str("$state/session.sock"))
@@ -879,6 +890,11 @@ pub fn main() -> u8 {
                 if k < 256 { Native.input(a.ga.job,[k.to_u8()])
                     continue }
             }
+            if k == 260 {
+                focus_pane(mut a,Native.clicked())
+                draw(mut a)
+                continue
+            }
             if k == 257 {
                 agent_events(mut a)
                 if a.mode == "term" { tab_bar(a) } else { draw(mut a) }
@@ -886,13 +902,14 @@ pub fn main() -> u8 {
             }
             // 258 is the once a second tick. Closing the config editor also reloads.
             if k == 258 || k == 300 + a.config_id && a.config_id >= 0 {
-                let latest = std.sys.Fs.read_text("$home/.config/bloodmux/config") ?? a.config.clone()
+                let config_path = "$home/.config/bloodmux/config"
+                let latest = if k != 258 || Native.config_changed(std.bytes.of_str(config_path)) == 1 { std.sys.Fs.read_text(config_path) ?? "" } else { "" }
                 // An empty read is usually a save caught halfway through.
                 let changed = !latest.is_empty() && latest != a.config
                 if changed { reload_config(mut a,latest) }
                 if k == 258 {
-                    autosave(mut a)
-                    if changed && a.mode == "term" { tab_bar(a) }
+                    if Native.save_due() == 1 { autosave(mut a) }
+                    if changed && a.mode == "term" { draw(mut a) }
                     else if changed || a.mode == "agents" { draw(mut a) }
                     continue
                 }

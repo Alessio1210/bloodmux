@@ -62,3 +62,18 @@ python3 benchmarks/resources.py --lines 3000 --panes 1
 
 Each script accepts `--json`, `--repeat`, `--tmux` and `--bloodmux`. They stop
 only processes that carry their temporary `HOME`.
+
+## Idle sessions
+
+For an idle comparison, start 16 shell tabs, run `seq 40` in each and wait for
+output to settle. Sum the first field of `/proc/PID/schedstat` for the server
+and attached client before and after 12 seconds. The difference is CPU time
+in nanoseconds. Sum `Private_Dirty` from their `/proc/PID/smaps_rollup` for
+private dirty memory. Exclude shell processes.
+
+One local run went from 1.77 to 0.81 ms of CPU time and from 1,748 to
+1,500 KiB of private dirty memory. Both CPU times are small enough that
+scheduler noise matters. The build grows history storage as needed, checks
+config metadata before reading it and skips repeated session snapshots
+during idle periods. After input or a pane exit the next tick still saves
+the layout. Background-only directory changes can take up to ten seconds.

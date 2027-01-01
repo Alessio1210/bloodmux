@@ -22,3 +22,10 @@ test: build
 	python3 tests/session.py
 	python3 -B tests/git_agents.py
 	python3 -B tests/workspaces.py
+	python3 -B tests/mouse.py
+	python3 -B tests/update.py
+	sh tests/packaging.sh
+
+.PHONY: package
+package: build
+	sh packaging/build.sh

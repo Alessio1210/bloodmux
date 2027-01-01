@@ -17,6 +17,8 @@ written in [Blood](https://blood-lang.org/) and C.
 Bloodmux is young. It runs on Linux only, serves one attached terminal, and has
 no search or copy mode in scrollback yet.
 
+See [mouse controls and updates](docs/workspaces.md#mouse-controls) and the [Windows launcher for WSL](docs/windows.md).
+
 ## Quick start
 
 Install [Blood](https://blood-lang.org/) 0.0.29, Clang, LLD, Make and the
@@ -70,6 +72,7 @@ Press **Tab** again to cycle through matches, then **Enter** to run.
 | Anywhere | `:template [NAME]` | Open a predefined layout |
 | Anywhere | `:save`, `:restore [saved]` | Restore layouts after a restart |
 | Shell | **Ctrl+b [** | Scrollback |
+| Anywhere | `:update` | Check GitHub for a newer Linux build and confirm installation |
 | Anywhere | `:upgrade` | Load an installed update, keeping programs running |
 
 Details: [Git, worktrees and agents](docs/git-agents.md) and

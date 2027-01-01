@@ -19,6 +19,19 @@
 #include <vterm.h>
 
 typedef struct {
+  int vertical, pos, from, span, origin, length;
+} Divider;
+static int mouse_enabled, context_enabled;
+static int drag = -1, selecting = -1, start_x, start_y, clicked;
+void bm_mouse(int enabled, int context) {
+  if (!enabled) drag = selecting = -1;
+  mouse_enabled = enabled;
+  context_enabled = context;
+}
+
+typedef struct {
+  Divider divider;
+  int ratio;
   int fd;
   VTerm *vt;
   Screen *screen;
@@ -148,6 +161,21 @@ static int wait_client(int s) {
          "1006l\033[0 q\033[?1049l");
   fflush(stdout);
   return 0;
+}
+// Most one-second ticks have no config changes.
+int bm_config_changed(const char *path, size_t n) {
+  static struct stat previous;
+  struct stat st;
+  char file[PATH_MAX];
+  if (n >= sizeof file) return 0;
+  memcpy(file, path, n);
+  file[n] = 0;
+  if (stat(file, &st) || !st.st_size) return 0;
+  if (st.st_ino == previous.st_ino && st.st_size == previous.st_size &&
+      st.st_mtim.tv_sec == previous.st_mtim.tv_sec &&
+      st.st_mtim.tv_nsec == previous.st_mtim.tv_nsec) return 0;
+  previous = st;
+  return 1;
 }
 static char executable[PATH_MAX];
 static int resume_server(int fd);
@@ -348,21 +376,30 @@ static int arrange(const int32_t *tree, int n, int id) {
       continue;
     }
     Box *l = boxes + i + 1, *r = boxes + p.right;
+    // Each split has a unique first leaf in its right subtree.
+    int leaf = p.right;
+    while (tree[leaf] < 0) leaf++;
+    Pane *owner = &panes[tree[leaf]];
+    int length = (tree[i] == -1 ? p.w : p.h) - 1;
+    int desired = owner->ratio ? (length * owner->ratio + 5000) / 10000
+                               : length / 2;
     l->x = r->x = p.x;
     l->y = r->y = p.y;
     l->w = r->w = p.w;
     l->h = r->h = p.h;
     printf("\033[38;5;245m");
     if (tree[i] == -1) {
-      l->w = maximum(l->minw, minimum((p.w - 1) / 2, p.w - 1 - r->minw));
+      l->w = maximum(l->minw, minimum(desired, p.w - 1 - r->minw));
       r->x += l->w + 1;
       r->w -= l->w + 1;
+      owner->divider = (Divider){1, r->x - 1, p.y, p.h, p.x, p.w - 1};
       for (int j = 0; j < p.h; j++)
         printf("\033[%d;%dH│", p.y + 2 + j, r->x);
     } else {
-      l->h = maximum(l->minh, minimum((p.h - 1) / 2, p.h - 1 - r->minh));
+      l->h = maximum(l->minh, minimum(desired, p.h - 1 - r->minh));
       r->y += l->h + 1;
       r->h -= l->h + 1;
+      owner->divider = (Divider){0, r->y - 1, p.x, p.w, p.y, p.h - 1};
       printf("\033[%d;%dH", r->y + 1, p.x + 1);
       for (int j = 0; j < p.w; j++)
         printf("─");
@@ -428,6 +465,7 @@ static void hook(Pane *a) {
   ga_hook(vterm_obtain_state(a->vt), &a->agent);
 }
 
+#include "update.inc"
 int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
              const char *arg, size_t alen) {
   int i = 0;
@@ -471,6 +509,7 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
     if (tty)
       setenv("BLOODMUX_TTY", tty, 1);
     setenv("TERM", "xterm-256color", 1);
+    if (!strcmp(exe, "@update")) download_update();
     if (!strcmp(exe, "@git-action")) {
       // The script is constant. Pass every user value as a separate argument.
       char *copy = malloc(alen + 1);
@@ -643,8 +682,10 @@ static void paint(Pane *a) {
 int bm_focus(int id, const int32_t *tree, size_t n) {
   if (client < 0)
     return 1;
+  if (id != selecting) selecting = -1;
   active = id;
   for (int i = 0; i < capacity; i++) {
+    panes[i].divider.span = 0;
     panes[i].visible = 0;
     if (i != id && panes[i].scrolling) {
       panes[i].scrolling = 0;
@@ -655,6 +696,7 @@ int bm_focus(int id, const int32_t *tree, size_t n) {
       "0m\033[r\033[H\033[2J");
   if (id < 0)
     return 1;
+  if (mouse_enabled) out("\033[?1002h\033[?1006h");
   int fit = arrange(tree, n, id);
   for (int i = 0; i < capacity; i++)
     if (panes[i].visible) {
@@ -735,6 +777,8 @@ static size_t scroll_key(int id, const unsigned char *p, size_t n) {
   redraw(id);
   return used;
 }
+static void agent_selection(const char *text) { (void)text; }
+#include "mouse.inc"
 #include "runtime.inc"
 static long long now_ms(void) {
   struct timespec t;
@@ -765,6 +809,13 @@ static int flush(int immediately) {
 }
 
 // Positive events above 255 represent resize, reconnect or a closed PTY.
+// Refresh working directories periodically even for background cd commands.
+static int idle_ticks;
+int bm_save_due(void) {
+  if (idle_ticks > 0) { idle_ticks--; return 0; }
+  idle_ticks = 9;
+  return 1;
+}
 int bm_event(int pass) {
   static unsigned char pending[4096];
   static size_t off, end;
@@ -775,11 +826,21 @@ int bm_event(int pass) {
     // Code 257 means that an agent's status changed.
     if (ga_take_change())
       return 257;
+    if (mouse_enabled && live(active) && off < end && pending[off] == 27) {
+      int event = 0;
+      int used = mouse_report(pending, &end, off, &event, pass >= 0);
+      if (used) {
+        off += used;
+        if (event) return event;
+        continue;
+      }
+    }
     // Only plain terminal input scrolls, not a command or rename prompt.
     if (off < end && pass >= 0 && live(active) && panes[active].scrolling) {
-      while (off < end && pending[off] != pass && panes[active].scrolling)
+      if (off < end && pending[off] != pass && panes[active].scrolling)
         off += scroll_key(active, pending + off, end - off);
       flush(1);
+      if (off < end && pending[off] != pass) continue;
     }
     if (off < end) {
       if (pass < 0 || pending[off] == pass) {
@@ -787,7 +848,8 @@ int bm_event(int pass) {
         return pending[off++];
       }
       size_t from = off;
-      while (off < end && pending[off] != pass)
+      while (off < end && pending[off] != pass &&
+             (!mouse_enabled || off == from || pending[off] != 27))
         off++;
       bm_input(active, (char *)pending + from, off - from);
       continue;
@@ -862,6 +924,7 @@ int bm_event(int pass) {
             closed.id = i;
             closed.code = a->agent.exited ? a->agent.code : -1;
           }
+          idle_ticks = 0;
           release_pane(i);
           return 300 + i;
         }
@@ -892,6 +955,7 @@ int bm_event(int pass) {
     if (client >= 0 && f[2].revents) {
       ssize_t n = read(0, pending, sizeof pending);
       if (n > 0) {
+        idle_ticks = 0;
         off = 0;
         end = n;
       } else if (n == 0 || errno != EINTR)

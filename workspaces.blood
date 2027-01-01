@@ -98,6 +98,8 @@ priv fn reload_config(mut a: App, config: str) needs { Native, std.os.Libc, std.
     a.vertical = v.byte(0).to_i32()
     a.horizontal = h.byte(0).to_i32()
     a.switch_pane = o.byte(0).to_i32()
+    a.mouse = setting(config,"mouse","true") == "true"
+    a.mouse_context = setting(config,"mouse_context","false") == "true"
     a.ga.summaries = setting(config,"git_summary","true") == "true"
     Native.history(std.bytes.of_str(setting(config,"scrollback","2000")))
     a.ga.summary_id = 0

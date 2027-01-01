@@ -28,3 +28,8 @@ scrollback = 2000
 # template.dev = nvim + agent, shell
 # test_runner = make
 # test_arg = test
+
+# Click to focus, drag dividers to resize and use the wheel for scrollback.
+mouse = true
+# Send selected terminal text to an agent as an unsent draft.
+mouse_context = false

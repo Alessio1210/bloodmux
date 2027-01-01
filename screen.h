@@ -49,4 +49,5 @@ void screen_history_add(Screen *s, const unsigned char *data, int len);
 const Cell *screen_line(Screen *s, int row);
 // Writes one row as escape sequences and text to stdout.
 void screen_emit(Screen *s, int row);
+void screen_highlight(Screen *s, int row, int from, int until);
 #endif
