@@ -20,7 +20,25 @@ priv fn prepare_git(mut a: App, action: str) needs { Native } {
     let value = a.line.trim().clone()
     let args: Vec<str> = []
     let label = ""
-    if action == "Commit" {
+    a.ga.reviewed = ""
+    if action == "Commit all" {
+        if value.is_empty() { a.message = "Enter a commit message"
+            return }
+        refresh_git(mut a)
+        if !a.ga.error.is_empty() { return }
+        if a.ga.status.files.is_empty() { a.message = "Nothing to commit"
+            return }
+        let added: u64 = 0
+        for f in a.ga.status.files {
+            // Adding would mark an unresolved file as resolved.
+            if conflicted(f.code) { a.message = "Resolve and stage conflicts first"
+                return }
+            if f.code == "??" { added += 1 }
+        }
+        args = [value.clone()]
+        a.ga.reviewed = fingerprint(a.ga.status)
+        label = "Stage all ${a.ga.status.files.len()} changes ($added new files) and commit on $branch"
+    } else if action == "Commit" {
         if value.is_empty() { a.message = "Enter a commit message"
             return }
         args = ["commit","-m",value.clone()]
@@ -69,19 +87,42 @@ priv fn prepare_git(mut a: App, action: str) needs { Native } {
     a.message = "$label? [y/N]"
 }
 
+priv fn fingerprint(s: GitStatus) -> str {
+    let out = "files"
+    for f in s.files { out.push("\x00${f.code}${f.path}") }
+    out
+}
+
+// Bytes arrive one at a time. Append each character once it is complete.
+priv fn type_utf8(mut a: App, key: i32) {
+    if key >= 192 || a.ga.utf8.len() >= 4 { a.ga.utf8.clear() }
+    a.ga.utf8.push(key.to_u8())
+    let ch = std.text.from_utf8(a.ga.utf8) ?? ""
+    if !ch.is_empty() && a.line.len() < 1024 {
+        a.line.push(ch)
+        a.ga.utf8.clear()
+    }
+}
+
 // Confirmed operations use an interactive PTY for credentials and Git output.
 priv fn git_input(mut a: App, key: i32) needs { Native } {
     if a.ga.action == "Confirm" {
         a.ga.action = ""
         a.message = ""
         if key == 121 {
-            let check = git(a.ga.dir,["status","--branch","--porcelain=v2","-z","--untracked-files=no","--ignore-submodules=all"],5000)
+            let all = !a.ga.reviewed.is_empty()
+            let check = git(a.ga.dir,["status","--branch","--porcelain=v2","-z",if all { "--untracked-files=all" } else { "--untracked-files=no" },"--ignore-submodules=all"],10000)
             if check.code != 0 || parse_status(check.text).branch != a.ga.status.branch {
                 a.message = "Branch changed or unavailable. Refresh first."
                 return
             }
+            if all && fingerprint(parse_status(check.text)) != a.ga.reviewed {
+                refresh_git(mut a)
+                a.message = "Changes differ from the confirmation. Review them again."
+                return
+            }
             let packed = std.text.join(a.ga.args,"\x00")
-            let id = Native.spawn(std.bytes.of_str(a.ga.dir),std.bytes.of_str("@git-action"),std.bytes.of_str(packed))
+            let id = Native.spawn(std.bytes.of_str(a.ga.dir),std.bytes.of_str(if all { "@git-commit-all" } else { "@git-action" }),std.bytes.of_str(packed))
             if id < 0 { a.message = "Cannot start Git"
                 return }
             a.ga.job = id
@@ -96,11 +137,7 @@ priv fn git_input(mut a: App, key: i32) needs { Native } {
     } else {
         a.message = ""
         if key >= 128 && key <= 255 && a.line.len() < 512 {
-            if key >= 192 || a.ga.utf8.len() >= 4 { a.ga.utf8.clear() }
-            a.ga.utf8.push(key.to_u8())
-            let ch = std.text.from_utf8(a.ga.utf8) ?? ""
-            if !ch.is_empty() { a.line.push(ch)
-                a.ga.utf8.clear() }
+            type_utf8(mut a,key)
             return
         }
         a.ga.utf8.clear()

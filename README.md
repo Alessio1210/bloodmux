@@ -65,6 +65,10 @@ Press **Tab** again to cycle through matches, then **Enter** to run.
 | --- | --- | --- |
 | Dashboard / shell | **v** / **Ctrl+b g**, `:git` | Stage, commit, fetch, pull, push, merge and review diffs |
 | Dashboard / shell | **a** / **Ctrl+b a**, `:agents` | Agent status: running, waiting, completed |
+| Anywhere | `:launch`, `:agent NAME` | Choose an installed agent |
+| Anywhere | `:task "description"` | Run an agent on a new branch and worktree |
+| Neovim / shell | `bmux send` | Draft text or files into an agent without submitting |
+| Anywhere | `:health`, `:log` | Project health and the branch graph |
 | Dashboard / shell | **/** / **Ctrl+b f**, `:find` | Fuzzy finder |
 | Anywhere | `:wt`, `:wt new BRANCH` | Git worktrees for parallel agents |
 | Anywhere | `:template [NAME]` | Open a predefined layout |
@@ -72,7 +76,8 @@ Press **Tab** again to cycle through matches, then **Enter** to run.
 | Shell | **Ctrl+b [** | Scrollback |
 | Anywhere | `:upgrade` | Load an installed update, keeping programs running |
 
-Details: [Git, worktrees and agents](docs/git-agents.md) and
+Details: [launcher, tasks and context](docs/agents.md),
+[Git, worktrees and agents](docs/git-agents.md) and
 [sessions, templates, finder, config and updates](docs/workspaces.md).
 
 ## Commands
@@ -85,6 +90,9 @@ Details: [Git, worktrees and agents](docs/git-agents.md) and
 | `tab` or `newtab` | Start another shell at the project root |
 | `tabs`, `next`, `prev` | List or switch tabs |
 | `nvim`, `agent` | Start the configured editor or coding agent |
+| `launch`, `task` | Choose an agent, or give one its own worktree |
+| `send` | Draft text into a running agent |
+| `health`, `log` | Check the project or browse its history |
 | `notes` | Edit the project's notes in Markdown |
 | `worksheet review` | Edit a named Markdown worksheet. The default name is main |
 | `config` | Open `~/.config/bloodmux/config` in Neovim without a project. Close with `:wq` to return |
@@ -187,7 +195,8 @@ tests use a temporary home and a local stand-in for GitHub CLI.
 
 [main.blood](main.blood) manages the dashboard, commands, tabs and persistence.
 [git_agents.blood](git_agents.blood) and [workspaces.blood](workspaces.blood)
-hold the features above. [screen.c](screen.c) keeps each pane's screen on top of
+hold the Git and session
+features, and [agents.blood](agents.blood) the launcher, tasks and context. [screen.c](screen.c) keeps each pane's screen on top of
 libvterm's parser.
 [native.c](native.c) uses Linux PTYs, a Unix socket and libvterm. Bloodmux
 reserves the first row for tabs and renders changed terminal rows below it.

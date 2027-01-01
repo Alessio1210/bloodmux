@@ -27,7 +27,10 @@ typedef struct {
   int visible, x, y;
   struct winsize area;
   GaAgent agent;
+  char *unsent, *held; // queued input, and a draft waiting for paste mode
+  size_t unsent_len;
 } Pane;
+void agent_selection(const char *text); // see context.inc
 static Pane *panes;
 static struct pollfd *fds;
 static int capacity;
@@ -151,6 +154,7 @@ static int wait_client(int s) {
 }
 static char executable[PATH_MAX];
 static int resume_server(int fd);
+#include "context.inc"
 int bm_start(const char *path, size_t n) {
   if (tcgetattr(0, &cooked) || !isatty(1) || n >= sizeof addr.sun_path)
     return -1;
@@ -428,6 +432,21 @@ static void hook(Pane *a) {
   ga_hook(vterm_obtain_state(a->vt), &a->agent);
 }
 
+// NUL separates arguments, so none of them passes through a shell.
+static void exec_with_args(char *exe, const char *arg, size_t alen) {
+  char *copy = malloc(alen + 1);
+  char **argv = calloc(alen + 3, sizeof *argv);
+  if (!copy || !argv)
+    return;
+  memcpy(copy, arg, alen);
+  copy[alen] = 0;
+  int argc = 0;
+  argv[argc++] = exe;
+  for (size_t i = 0; i < alen; i += strlen(copy + i) + 1)
+    argv[argc++] = copy + i;
+  execvp(exe, argv);
+}
+
 int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
              const char *arg, size_t alen) {
   int i = 0;
@@ -507,7 +526,19 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
             exe + 5, strndup(arg, alen), NULL);
     if (!strcmp(exe, "@login"))
       execlp("gh", "gh", "auth", "login", NULL);
-    execlp(exe, exe, alen ? strndup(arg, alen) : NULL, NULL);
+    if (!strcmp(exe, "@git-commit-all")) {
+      char *message = strndup(arg, alen);
+      unsetenv("GIT_DIR");
+      unsetenv("GIT_WORK_TREE");
+      unsetenv("GIT_INDEX_FILE");
+      unsetenv("GIT_COMMON_DIR");
+      execl("/bin/sh", "sh", "-c",
+            "git add --all && git --no-pager commit -m \"$1\"; "
+            "printf '\\n[exit %s] Press Enter to return' \"$?\"; read -r answer",
+            "bloodmux", message, NULL);
+      _exit(127);
+    }
+    exec_with_args(exe, arg, alen);
     perror(exe);
     sleep(2);
     _exit(127);
@@ -524,6 +555,8 @@ static void release_pane(int id) {
   close(a->fd);
   vterm_free(a->vt);
   screen_free(a->screen);
+  free(a->unsent);
+  free(a->held);
   *a = (Pane){0};
   if (active == id)
     active = -1;
@@ -546,7 +579,12 @@ void bm_kill_tab(int id) {
 
 static int live(int id) { return id >= 0 && id < capacity && panes[id].vt; }
 static void write_pane(int id, const char *s, size_t n) {
-  if (live(id))
+  if (!live(id))
+    return;
+  // Keys and replies must not land inside a draft that is still being written.
+  if (panes[id].unsent)
+    queue_input(&panes[id], s, n);
+  else
     sendall(panes[id].fd, s, n);
 }
 // Keyboard input, as opposed to terminal replies, answers a waiting agent.
@@ -775,6 +813,11 @@ int bm_event(int pass) {
     // Code 257 means that an agent's status changed.
     if (ga_take_change())
       return 257;
+    // Code 259 means that text is waiting to be drafted into an agent.
+    if (request.ready) {
+      request.ready = 0;
+      return 259;
+    }
     // Only plain terminal input scrolls, not a command or rename prompt.
     if (off < end && pass >= 0 && live(active) && panes[active].scrolling) {
       while (off < end && pending[off] != pass && panes[active].scrolling)
@@ -805,7 +848,8 @@ int bm_event(int pass) {
     f[1] = (struct pollfd){client, POLLIN, 0};
     f[2] = (struct pollfd){client < 0 ? -1 : 0, POLLIN, 0};
     for (int i = 0; i < capacity; i++)
-      f[i + 3] = (struct pollfd){panes[i].vt ? panes[i].fd : -1, POLLIN, 0};
+      f[i + 3] = (struct pollfd){panes[i].vt ? panes[i].fd : -1,
+                                 POLLIN | (panes[i].unsent ? POLLOUT : 0), 0};
     // Sleep until the next tick, unless an older client needs size polling.
     int wait = client < 0 || notified ? 1000 : 150;
     int frame = flush(0);
@@ -825,7 +869,8 @@ int bm_event(int pass) {
     if (f[0].revents) {
       int s = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
       if (s >= 0) {
-        if (client >= 0) {
+        if (context_request(s)) {
+        } else if (client >= 0) {
           int tty = transfer(s, 0);
           if (tty >= 0)
             close(tty);
@@ -841,7 +886,10 @@ int bm_event(int pass) {
       return 256;
     }
     for (int i = 0; i < capacity; i++)
-      if (f[i + 3].revents) {
+      if (f[i + 3].revents & POLLOUT)
+        drain_input(&panes[i]);
+    for (int i = 0; i < capacity; i++)
+      if (f[i + 3].revents & ~POLLOUT) {
         Pane *a = &panes[i];
         char buf[32768];
         ssize_t n = read(a->fd, buf, sizeof buf);
@@ -887,6 +935,12 @@ int bm_event(int pass) {
             out(paste ? "\033[?2004h" : "\033[?2004l");
         }
         a->paste = paste;
+        if (paste && a->held) {
+          char *held = a->held;
+          a->held = NULL;
+          bm_ga_draft(i, held, strlen(held), 0);
+          free(held);
+        }
       }
     flush(0);
     if (client >= 0 && f[2].revents) {

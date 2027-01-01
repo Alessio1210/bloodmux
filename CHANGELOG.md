@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- `:launch` and `:agent NAME` choose among installed agents.
+- `:task "description"` runs agents in parallel on their own branches and
+  worktrees.
+- `bmux send` and `:send` draft text, files or Neovim selections into an agent.
+- `:health` project check and `:log` branch graph.
+- **C** in the Git view stages everything, including new files, and commits.
 
 - Scrollback: **Ctrl+b [**, 2000 lines per pane by default.
 - Git view, diff viewer and worktrees for parallel agents.

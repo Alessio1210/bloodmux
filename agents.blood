@@ -1,0 +1,390 @@
+namespace bloodmux
+
+// Agent launcher, parallel tasks, drafts, project health and history.
+// See docs/agents.md.
+
+priv fn configured(mut a: App) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("${a.home}/.config/bloodmux/config") ?? a.config.clone()
+}
+
+priv fn installed(name: str) -> bool needs { Native } {
+    Native.ga_which(std.bytes.of_str(name)) == 1
+}
+
+priv fn installed_agents(config: str) -> Vec<str> needs { Native } {
+    let names: Vec<str> = [setting(config,"agent","codex")]
+    for name in setting(config,"agents","").split(",") { names.push(name.trim().clone()) }
+    for name in ["codex","claude","gemini","opencode","aider","amp","cursor-agent","copilot","crush","qwen"] {
+        names.push(name.clone())
+    }
+    let found: Vec<str> = []
+    for name in names {
+        if !name.is_empty() && !found.contains(name) && installed(name) { found.push(name.clone()) }
+    }
+    found
+}
+
+// Returns the arguments, NUL separated, and whether they carry the task. Other
+// agents receive the task as a draft once they accept pasted text.
+priv fn agent_args(config: str, agent: str, task: str) -> (str, bool) {
+    let name = short(agent)
+    let args = ""
+    if name == "codex" && setting(config,"codex_yolo","false") == "true" { args = "--yolo" }
+    if task.is_empty() { return (args,true) }
+    // A single word or a leading dash could be read as a subcommand or option.
+    let prompt = if task.starts_with("-") || !task.contains(" ") { "Task: $task" } else { task.clone() }
+    let flag = if name == "gemini" || name == "copilot" || name == "qwen" { "-i" }
+        else if name == "opencode" { "--prompt" } else { "" }
+    if flag.is_empty() && name != "codex" && name != "claude" && name != "cursor-agent" { return (args,false) }
+    if !args.is_empty() { args.push("\x00") }
+    if !flag.is_empty() { args.push("$flag\x00") }
+    args.push(prompt)
+    (args,true)
+}
+
+priv fn launch_agent(mut a: App, agent: str, task: str) needs { Native, std.sys.Fs } {
+    let (args,carried) = agent_args(configured(mut a),agent,task)
+    launch(mut a,short(agent),agent,args)
+    if a.mode != "term" { return }
+    Native.ga_track(a.current)
+    if !carried { Native.ga_draft(a.current,std.bytes.of_str(task),1) }
+}
+
+priv fn open_launcher(mut a: App) needs { Native, std.sys.Fs } {
+    open_view(mut a,"launch")
+    a.ga.names = installed_agents(configured(mut a))
+}
+
+priv fn unquote(text: str) -> str {
+    let t = text.trim()
+    if t.len() >= 2 && (t.starts_with("\"") && t.ends_with("\"") || t.starts_with("'") && t.ends_with("'")) {
+        return t[1..t.len()-1].trim().clone()
+    }
+    t.clone()
+}
+
+// A branch and folder name made from the first words of a task.
+priv fn slug(task: str) -> str {
+    let lower = std.text.ascii_lower_str(task)
+    let out = ""
+    let gap = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if b >= 48 && b <= 57 || b >= 97 && b <= 122 {
+            if gap && !out.is_empty() { out.push("-") }
+            gap = false
+            out.push(lower[i..i+1])
+            if out.len() >= 40 { break }
+        } else { gap = true }
+    }
+    if out.is_empty() { "task" } else { out }
+}
+
+// :task [AGENT] "description". Every task gets its own branch and worktree.
+priv fn start_task(mut a: App, text: str) needs { Native, std.os.Libc, std.sys.Fs } {
+    let config = configured(mut a)
+    let agent = setting(config,"agent","codex")
+    let rest = text.trim().clone()
+    let first = rest.split(" ")[0].clone()
+    let after = rest[first.len()..rest.len()].trim().clone()
+    if (after.starts_with("\"") || after.starts_with("'")) && installed_agents(config).contains(first) {
+        agent = first.clone()
+        rest = after.clone()
+    }
+    let task = unquote(rest)
+    if task.is_empty() { a.message = "Use :task [agent] \"description\""
+        return }
+    // Nothing is created for an agent that cannot start.
+    if !installed(agent) { a.message = "Agent is not installed: $agent"
+        return }
+    list_worktrees(mut a)
+    if a.ga.trees.is_empty() { a.message = a.ga.error.clone()
+        return }
+    let repo = short(a.ga.trees[0].path)
+    let project = a.projects[a.selected].clone()
+    if git(project,["rev-parse","--verify","--quiet","HEAD"],5000).code != 0 {
+        a.message = "Commit something before starting a task"
+        return
+    }
+    let parent = "${a.root}/$repo-worktrees"
+    let base = slug(task)
+    let name = base.clone()
+    let n: u64 = 1
+    loop {
+        let taken = git(project,["rev-parse","--verify","--quiet","refs/heads/task/$name"],2000).code == 0 ||
+            Native.dir(std.bytes.of_str("$parent/task-$name"),0) != 0
+        if !taken { break }
+        n += 1
+        if n > 99 { a.message = "Too many tasks named $base"
+            return }
+        name = "$base-$n"
+    }
+    let path = "$parent/task-$name"
+    if !plain(path) || (try std.os.mkdir_all(parent)) is .Err(_) {
+        a.message = "Cannot create $parent"
+        return
+    }
+    let result = git(project,["worktree","add","-b","task/$name","--",path.clone(),"HEAD"],60000)
+    if result.code != 0 { a.message = git_error(result)
+        return }
+    if !register_project(mut a,path) { return }
+    if !a.labels.contains("$repo@task/$name") { let _ = label(mut a,a.selected,"$repo@task/$name") }
+    launch_agent(mut a,agent,task)
+}
+
+// Running agents of one project, or of all projects when project is 0.
+priv fn agent_panes(a: App, project: u64, to: str) -> Vec<i32> needs { Native } {
+    let found: Vec<i32> = []
+    for t in a.tabs {
+        if project != 0 && t.project != project { continue }
+        if !to.is_empty() && t.title != to { continue }
+        for item in t.tree {
+            if item >= 0 && Native.ga_agent(item) == 1 { found.push(item) }
+        }
+    }
+    found
+}
+
+// The innermost project holding a folder. A folder outside all of them gives 0.
+priv fn project_of(projects: Vec<str>, labels: Vec<str>, dir: str) -> u64 {
+    let best: u64 = 0
+    let length: u64 = 0
+    for i in 1..projects.len() {
+        let path = projects[i].clone()
+        if labels[i].is_empty() || path.len() <= length { continue }
+        if dir == path || dir.starts_with("$path/") {
+            best = i
+            length = path.len()
+        }
+    }
+    best
+}
+
+priv fn focused_project(a: App) -> u64 {
+    for t in a.tabs {
+        if has_leaf(t,a.current) { return t.project }
+    }
+    a.selected
+}
+
+priv fn note(mut a: App, text: str) {
+    a.message = text.clone()
+    a.ga.notice = text.clone()
+}
+
+priv fn put_draft(mut a: App, id: i32, text: str) -> str needs { Native } {
+    if Native.ga_agent(id) != 1 { return "That agent has stopped" }
+    if text.len() > 262144 { return "Only text up to 256 KiB can be sent" }
+    Native.ga_draft(id,std.bytes.of_str(text),0)
+    "Draft added to ${describe(a,id)}"
+}
+
+// Returns the outcome. Several agents open a picker instead of guessing.
+priv fn route_draft(mut a: App, text: str, project: u64, to: str) -> str needs { Native } {
+    let found = agent_panes(a,project,to)
+    let where = if project == 0 { "any project" } else { a.labels[project].clone() }
+    let message = if found.is_empty() {
+        if to.is_empty() { "No agent running in $where. Start one with :agent" }
+        else { "No agent named $to in $where" }
+    } else if found.len() == 1 {
+        put_draft(mut a,found[0],text)
+    } else {
+        if a.mode == "git-run" { "Finish the Git command first" }
+        else {
+            if a.mode != "send" {
+                a.ga.from = a.mode.clone()
+                a.ga.from_line = a.line.clone()
+                a.ga.from_sel = a.ga.sel
+                a.ga.from_top = a.ga.top
+                open_view(mut a,"send")
+            }
+            a.ga.sel = 0
+            a.ga.draft = text.clone()
+            a.ga.choices = found.clone()
+            return "Choose an agent in Bloodmux"
+        }
+    }
+    note(mut a,message)
+    message
+}
+
+// Event 259: text from `bmux send` or a mouse selection is waiting.
+priv fn draft_request(mut a: App) needs { Native } {
+    let buf = std.Vec.filled(270000u64, 0u8)
+    let n = Native.ga_request(mut buf).to_u64()
+    let parts = std.text.from_utf8_lossy(buf.view_of()[0..n]).split("\x00")
+    if parts.len() < 3 { return }
+    let dir = parts[0].clone()
+    let project = if dir.is_empty() { focused_project(a) } else { project_of(a.projects,a.labels,dir) }
+    let outcome = route_draft(mut a,parts[2].clone(),project,parts[1].clone())
+    let ok = outcome.starts_with("Draft added") || outcome.starts_with("Choose")
+    let reply = if ok { "ok: $outcome" } else { "no: $outcome" }
+    Native.ga_reply(std.bytes.of_str(reply))
+}
+
+// :send TEXT or :send --file PATH, relative to the project.
+priv fn send_command(mut a: App, text: str) needs { Native, std.sys.Fs } {
+    let project = focused_project(a)
+    let body = text.trim().clone()
+    if body.starts_with("--file ") {
+        let name = unquote(body[7..body.len()])
+        let path = if name.starts_with("/") { name.clone() }
+            else if name.starts_with("~/") { "${a.home}${name[1..name.len()]}" }
+            else { "${a.projects[project]}/$name" }
+        if project == 0 && !name.starts_with("/") && !name.starts_with("~/") {
+            a.message = "Select a project first"
+            return
+        }
+        let content: Option<str> = try std.sys.Fs.read_text(path)
+        if content.is_none() { a.message = "Cannot read text file $name"
+            return }
+        body = "$name:\n${content ?? ""}"
+    }
+    if body.is_empty() { a.message = "Use :send TEXT or :send --file PATH"
+        return }
+    if body.len() > 262144 { a.message = "Only text up to 256 KiB can be sent"
+        return }
+    // Return to the shell the command was typed in.
+    if a.current >= 0 { a.mode = "term" }
+    let _ = route_draft(mut a,body,project,"")
+}
+
+priv fn close_picker(mut a: App) {
+    a.mode = if a.ga.from == "term" && a.current < 0 { "home" } else { a.ga.from.clone() }
+    a.line = a.ga.from_line.clone()
+    a.ga.draft = ""
+    a.ga.sel = a.ga.from_sel
+    a.ga.top = a.ga.from_top
+}
+
+priv fn send_key(mut a: App, key: i32) needs { Native } {
+    if key == 13 && a.ga.sel < a.ga.choices.len() {
+        let outcome = put_draft(mut a,a.ga.choices[a.ga.sel],a.ga.draft)
+        close_picker(mut a)
+        note(mut a,outcome)
+    } else if key == 113 || key == 3 || key == 127 {
+        close_picker(mut a)
+        note(mut a,"Send cancelled")
+    } else if key == 106 && a.ga.sel + 1 < a.ga.choices.len() { a.ga.sel += 1 }
+    else if key == 107 && a.ga.sel > 0 { a.ga.sel -= 1 }
+}
+
+priv fn age(dir: str) -> str needs { Native } {
+    let result = git(dir,["log","-1","--no-show-signature","--format=%h %cr · %s"],5000)
+    if result.code == 0 { result.text.trim().clone() } else { "no commits yet" }
+}
+
+priv fn row(mut rows: Vec<str>, good: bool, name: str, value: str) {
+    let mark = if good { "ok" } else { "!!" }
+    rows.push("$mark  $name: $value")
+}
+
+priv fn health_rows(mut a: App) needs { Native, std.sys.Fs } {
+    a.ga.rows = []
+    let rows: Vec<str> = []
+    let path = a.projects[a.selected].clone()
+    let present = Native.dir(std.bytes.of_str(path),0) != 0
+    row(mut rows,present,"Folder",if present { path.clone() } else { "missing, $path" })
+    if present {
+        refresh_git(mut a)
+        if !a.ga.error.is_empty() {
+            row(mut rows,false,"Git",a.ga.error.clone())
+        } else {
+            let s = a.ga.status.clone()
+            row(mut rows,s.branch != "(detached)","Branch",s.branch.clone())
+            row(mut rows,!s.upstream.is_empty() && s.behind == 0,"Upstream",tracking(s))
+            let staged: u64 = 0
+            let modified: u64 = 0
+            let added: u64 = 0
+            let conflicts: u64 = 0
+            for f in s.files {
+                if f.code == "??" { added += 1 }
+                else if conflicted(f.code) { conflicts += 1 }
+                else {
+                    if !f.code.starts_with(".") { staged += 1 }
+                    if !f.code.ends_with(".") { modified += 1 }
+                }
+            }
+            row(mut rows,s.files.is_empty(),"Changes","$staged staged, $modified unstaged, $added untracked")
+            row(mut rows,conflicts == 0,"Conflicts","$conflicts")
+            let busy = ""
+            for (ref, what) in [("MERGE_HEAD","merge"),("REBASE_HEAD","rebase"),("CHERRY_PICK_HEAD","cherry-pick"),("REVERT_HEAD","revert")] {
+                if git(a.ga.dir,["rev-parse","--verify","--quiet",ref.clone()],2000).code == 0 { busy = what.clone() }
+            }
+            row(mut rows,busy.is_empty(),"In progress",if busy.is_empty() { "nothing" } else { busy.clone() })
+            row(mut rows,!s.unborn,"Last commit",age(a.ga.dir))
+            let stash = git(a.ga.dir,["rev-list","--walk-reflogs","--count","refs/stash","--"],5000)
+            rows.push("ok  Stashes: ${if stash.code == 0 { stash.text.trim().clone() } else { "0" }}")
+            list_worktrees(mut a)
+            let missing: u64 = 0
+            for t in a.ga.trees { if t.note == "missing" { missing += 1 } }
+            row(mut rows,missing == 0,"Worktrees","${a.ga.trees.len()}, $missing missing")
+        }
+    }
+    let running: u64 = 0
+    let waiting: u64 = 0
+    for id in agent_panes(a,a.selected,"") {
+        if agent_status(id).starts_with("waiting") { waiting += 1 } else { running += 1 }
+    }
+    row(mut rows,waiting == 0,"Agents","$running running, $waiting waiting")
+    let config = configured(mut a)
+    for (name, program) in [("Agent",setting(config,"agent","codex")),("Editor",a.editor.clone()),("Shell",a.shell.clone())] {
+        let found = installed(program)
+        row(mut rows,found,name,if found { program.clone() } else { "$program is not installed" })
+    }
+    a.ga.rows = move rows
+}
+
+priv fn conflicted(code: str) -> bool {
+    code.contains("U") || code == "AA" || code == "DD"
+}
+
+priv fn open_health(mut a: App) needs { Native, std.sys.Fs } {
+    open_view(mut a,"health")
+    health_rows(mut a)
+}
+
+// Newest first, with the branch graph. Signature checks would start programs.
+priv fn load_log(mut a: App) needs { Native } {
+    a.ga.error = ""
+    a.ga.rows = []
+    a.ga.side = 0
+    let result = git(a.projects[a.selected],["log","--graph","--exclude=refs/stash","--exclude=refs/notes/*","--all","--topo-order","--no-show-signature","--decorate=short","--date=short","--format=%h %ad%d %s · %an","-n","1000"],15000)
+    if result.code != 0 && result.code != -3 { a.ga.error = git_error(result)
+        return }
+    let rows: Vec<str> = []
+    for line in result.text.lines() { rows.push(line.clone()) }
+    a.ga.rows = move rows
+}
+
+priv fn open_log(mut a: App) needs { Native } {
+    a.ga.log_from_git = a.mode == "git"
+    open_view(mut a,"log")
+    load_log(mut a)
+}
+
+test "task names become safe branches" {
+    assert slug("Fix the login bug!") == "fix-the-login-bug"
+    assert slug("  --Über ") == "ber"
+    assert slug("日本") == "task"
+    assert slug("a very long description that keeps going and going and going").len() <= 40
+    assert safe_branch("task/${slug("../../x y")}")
+    assert unquote(" \"quoted text\" ") == "quoted text"
+}
+
+test "agents take the task in their own way" {
+    assert agent_args("","codex","fix it") == ("fix it",true)
+    assert agent_args("codex_yolo = true","/bin/codex","fix it") == ("--yolo\x00fix it",true)
+    assert agent_args("","claude","update") == ("Task: update",true)
+    assert agent_args("","gemini","fix it") == ("-i\x00fix it",true)
+    assert agent_args("","aider","fix it") == ("",false)
+}
+
+test "a folder belongs to its innermost project" {
+    let projects: Vec<str> = ["","/p/demo","/p/demo/sub","/p/gone"]
+    let labels: Vec<str> = ["+","demo","sub",""]
+    assert project_of(projects,labels,"/p/demo/src") == 1
+    assert project_of(projects,labels,"/p/demo/sub/x") == 2
+    assert project_of(projects,labels,"/p/demolition") == 0
+    assert project_of(projects,labels,"/p/gone") == 0
+}

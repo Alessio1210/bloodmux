@@ -32,6 +32,16 @@ static int find_program(const char *name, char *out, size_t n) {
   return 0;
 }
 
+// Whether a configured program can be started, by name or by path.
+int bm_ga_which(const char *s, size_t n) {
+  char path[PATH_MAX], *name = strndup(s, n);
+  int found = name && n && strlen(name) == n &&
+              (strchr(name, '/') ? !access(name, X_OK)
+                                 : find_program(name, path, sizeof path));
+  free(name);
+  return found;
+}
+
 static long long milliseconds(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);

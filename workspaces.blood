@@ -54,7 +54,7 @@ priv fn hits(a: App) -> Vec<Hit> {
     }
     for cmd in completions("",a.labels) {
         let rank = score(a.line,cmd)
-        if rank != std.u64.MAX && cmd != "find" && cmd != "upgrade" && cmd != "save" {
+        if rank != std.u64.MAX && cmd != "find" && cmd != "upgrade" && cmd != "save" && cmd != "task" && cmd != "send" {
             found.push(Hit { caption: "command  :$cmd", rank, action: cmd.clone() })
         }
     }
