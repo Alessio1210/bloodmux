@@ -30,6 +30,10 @@ priv struct GitResult {
 }
 
 priv struct GaState {
+    action: str = ""
+    utf8: Vec<u8> = []
+    args: Vec<str> = []
+    job: i32 = -1
     back: bool = false
     dir: str = ""
     error: str = ""
@@ -189,6 +193,7 @@ priv fn close_view(mut a: App) {
 priv fn refresh_git(mut a: App) needs { Native } {
     let project = a.projects[a.selected].clone()
     a.ga.error = ""
+    a.ga.summary_id = 0
     a.ga.status = GitStatus {}
     let top = git(project,["rev-parse","--show-toplevel"],5000)
     if top.code != 0 {
@@ -491,7 +496,9 @@ priv fn view_render(mut a: App) needs { Native } {
     if a.mode == "git" {
         title = "Git · $project"
         subtitle = if a.ga.error.is_empty() { "${a.ga.status.branch} → ${tracking(a.ga.status)} · ${a.ga.status.files.len()} changed" } else { a.ga.error.clone() }
-        help = "↑↓ select  Enter diff  r refresh  w worktrees  q back"
+        help = "Enter diff  s stage  u unstage  c commit  r refresh  w worktrees  q back"
+        if a.ga.action == "Confirm" { help = "y run Git with hooks and repo settings   any other key cancels" }
+        else if !a.ga.action.is_empty() { help = "Enter review   Esc cancel" }
     } else if a.mode == "diff" {
         let which = if a.ga.which == 1 { "staged" } else if a.ga.which == 2 { "unstaged" } else { "all changes" }
         let file = a.ga.status.files[a.ga.sel].path.clone()
@@ -507,6 +514,14 @@ priv fn view_render(mut a: App) needs { Native } {
         subtitle = "waiting means the agent signalled it. Quiet agents show as running."
     }
     let screen = "\x1b[?7l\x1b[1;1H\x1b[1;97m${clean(title,w-1,0)}\x1b[0m\x1b[2;1H\x1b[38;5;245m${clean(subtitle,w-1,0)}\x1b[0m"
+    if a.mode == "git" {
+        let actions = "f fetch  p pull  P push  m merge  A abort merge"
+        screen.push("\x1b[3;1H\x1b[38;5;111m${clean(actions,w-1,0)}\x1b[0m")
+        if !a.ga.action.is_empty() && a.ga.action != "Confirm" && a.message.is_empty() {
+            let skip = if a.line.len()+14 > w { a.line.len()+14-w } else { 0 }
+            a.message = "${a.ga.action}  ${clean(a.line,w-12,skip)}▏"
+        }
+    }
     if a.mode != "diff" {
         if a.ga.sel >= count { a.ga.sel = if count > 0 { count - 1 } else { 0 } }
         a.ga.top = viewport(a.ga.top,a.ga.sel,room,count)
@@ -616,6 +631,10 @@ priv fn diff_key(mut a: App, key: i32) needs { Native } {
 
 priv fn view_key(mut a: App, k: i32) needs { Native, std.os.Libc, std.sys.Fs } {
     let decoded = view_decode(mut a,k)
+    if a.mode == "git" && !a.ga.action.is_empty() {
+        if decoded != 0 { git_input(mut a,decoded) }
+        return
+    }
     let key = match decoded { 27 => 113, -1 => 107, -2 => 106, -3 => 108, -4 => 104, -5 => 98, -6 => 32, _ => decoded }
     if key == 0 { return }
     a.message = ""
@@ -635,6 +654,17 @@ priv fn view_key(mut a: App, k: i32) needs { Native, std.os.Libc, std.sys.Fs } {
     else if key == 107 && a.ga.sel > 0 { a.ga.sel -= 1 }
     else if a.mode == "git" {
         if key == 114 { refresh_git(mut a) }
+        else if !a.ga.error.is_empty() { return }
+        else if key == 115 || key == 117 { change_index(mut a,key == 115) }
+        else if key == 99 || key == 109 {
+            a.ga.utf8.clear()
+            a.ga.action = if key == 99 { "Commit" } else { "Merge" }
+            a.line = ""
+        }
+        else if key == 102 { prepare_git(mut a,"Fetch") }
+        else if key == 112 { prepare_git(mut a,"Pull") }
+        else if key == 80 { prepare_git(mut a,"Push") }
+        else if key == 65 { prepare_git(mut a,"Abort") }
         else if key == 119 && a.ga.error.is_empty() {
             open_view(mut a,"trees")
             list_worktrees(mut a)

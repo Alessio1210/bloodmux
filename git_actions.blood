@@ -1,0 +1,113 @@
+namespace bloodmux
+
+// Keep staging literal, including names with wildcard or leading dash.
+priv fn change_index(mut a: App, stage: bool) needs { Native } {
+    if a.ga.sel >= a.ga.status.files.len() { a.message = "Select a changed file"
+        return }
+    let file = a.ga.status.files[a.ga.sel].clone()
+    let args: Vec<str> = if stage { ["add","--",file.path.clone()] }
+        else if a.ga.status.unborn { ["rm","--cached","--",file.path.clone()] }
+        else { ["restore","--staged","--",file.path.clone()] }
+    if !stage && file.code.starts_with("R") && !file.old.is_empty() { args.push(file.old.clone()) }
+    let result = git(a.ga.dir,args,10000)
+    if result.code != 0 { a.message = git_error(result) }
+    else { a.message = if stage { "Staged" } else { "Unstaged" } }
+    refresh_git(mut a)
+}
+
+priv fn prepare_git(mut a: App, action: str) needs { Native } {
+    let branch = a.ga.status.branch.clone()
+    let value = a.line.trim().clone()
+    let args: Vec<str> = []
+    let label = ""
+    if action == "Commit" {
+        if value.is_empty() { a.message = "Enter a commit message"
+            return }
+        args = ["commit","-m",value.clone()]
+        label = "Commit staged changes on $branch"
+    } else if action == "Merge" {
+        if !safe_branch(value) { a.message = "Enter a local branch name"
+            return }
+        let ref = "refs/heads/$value"
+        if git(a.ga.dir,["show-ref","--verify","--quiet",ref.clone()],5000).code != 0 {
+            a.message = "Unknown local branch"
+            return
+        }
+        args = ["merge","--no-edit","--no-autostash","--",ref.clone()]
+        label = "Merge $value into $branch"
+    } else if action == "Abort" {
+        args = ["merge","--abort"]
+        label = "Abort merge and discard conflict resolutions"
+    } else if action == "Fetch" {
+        args = ["fetch"]
+        label = "Fetch from default remote"
+    } else if action == "Pull" {
+        if a.ga.status.upstream.is_empty() { a.message = "No upstream configured"
+            return }
+        args = ["pull","--no-rebase","--ff-only","--no-autostash"]
+        label = "Pull ${a.ga.status.upstream} into $branch (fast-forward only)"
+    } else if action == "Push" {
+        if branch == "(detached)" || a.ga.status.unborn { a.message = "Push requires a branch with commits"
+            return }
+        let remote = "origin"
+        let target = "refs/heads/$branch"
+        if !a.ga.status.upstream.is_empty() {
+            let result = git(a.ga.dir,["for-each-ref","--format=%(upstream:remotename)%00%(upstream:remoteref)","refs/heads/$branch"],5000)
+            let fields = result.text.trim().split("\x00")
+            if result.code != 0 || fields.len() != 2 || !fields[1].starts_with("refs/heads/") {
+                a.message = "Cannot determine upstream"
+                return
+            }
+            remote = fields[0].clone()
+            target = fields[1].clone()
+        }
+        args = ["push","--set-upstream","--",remote.clone(),"HEAD:$target"]
+        label = "Push $branch to $remote/${target[11..target.len()]}"
+    } else { return }
+    a.ga.args = move args
+    a.ga.action = "Confirm"
+    a.message = "$label? [y/N]"
+}
+
+// Confirmed operations use an interactive PTY for credentials and Git output.
+priv fn git_input(mut a: App, key: i32) needs { Native } {
+    if a.ga.action == "Confirm" {
+        a.ga.action = ""
+        a.message = ""
+        if key == 121 {
+            let check = git(a.ga.dir,["status","--branch","--porcelain=v2","-z","--untracked-files=no","--ignore-submodules=all"],5000)
+            if check.code != 0 || parse_status(check.text).branch != a.ga.status.branch {
+                a.message = "Branch changed or unavailable. Refresh first."
+                return
+            }
+            let packed = std.text.join(a.ga.args,"\x00")
+            let id = Native.spawn(std.bytes.of_str(a.ga.dir),std.bytes.of_str("@git-action"),std.bytes.of_str(packed))
+            if id < 0 { a.message = "Cannot start Git"
+                return }
+            a.ga.job = id
+            a.mode = "git-run"
+        }
+    } else if key == 27 || key == 3 {
+        a.ga.action = ""
+        a.message = ""
+    } else if key == 13 {
+        let action = a.ga.action.clone()
+        prepare_git(mut a,action)
+    } else {
+        a.message = ""
+        if key >= 128 && key <= 255 && a.line.len() < 512 {
+            if key >= 192 || a.ga.utf8.len() >= 4 { a.ga.utf8.clear() }
+            a.ga.utf8.push(key.to_u8())
+            let ch = std.text.from_utf8(a.ga.utf8) ?? ""
+            if !ch.is_empty() { a.line.push(ch)
+                a.ga.utf8.clear() }
+            return
+        }
+        a.ga.utf8.clear()
+        if key == 127 || key == 8 {
+            if !a.line.is_empty() { a.line = a.line[0..a.line.floor_char_boundary(a.line.len()-1)].clone() }
+        } else if key >= 32 && key < 127 && a.line.len() < 512 {
+            a.line.push(std.text.from_utf8([key.to_u8()]) ?? "")
+        }
+    }
+}

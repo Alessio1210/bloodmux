@@ -44,6 +44,7 @@ Use at least 80 x 18 for the two-column dashboard. The compact view needs 40 x 1
 Press **o** for an existing folder. Type part of an absolute path or `~/folder`
 and press **Tab** to complete it. Tab cycles through matches. A single match
 adds a slash so you can continue into the next directory. Press **Enter** to open.
+Projects appear below **New Project**, most recently added first.
 Use the mouse wheel, arrows or **j/k** to select a project, then **Enter**
 to open its first tab. The wheel stops at either end. Keyboard navigation wraps.
 Press **r**, type a new display name and press **Enter** to rename a project.
@@ -62,7 +63,7 @@ Press **Tab** again to cycle through matches, then **Enter** to run.
 
 | Where | Key or command | Action |
 | --- | --- | --- |
-| Dashboard / shell | **v** / **Ctrl+b g**, `:git` | Branch, changes and diff viewer |
+| Dashboard / shell | **v** / **Ctrl+b g**, `:git` | Stage, commit, fetch, pull, push, merge and review diffs |
 | Dashboard / shell | **a** / **Ctrl+b a**, `:agents` | Agent status: running, waiting, completed |
 | Dashboard / shell | **/** / **Ctrl+b f**, `:find` | Fuzzy finder |
 | Anywhere | `:wt`, `:wt new BRANCH` | Git worktrees for parallel agents |

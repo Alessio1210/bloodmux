@@ -20,8 +20,28 @@ number of changes. Press **v** there, **Ctrl+b g** in a shell, or run `:git`.
 | **q** or **Esc** | Back | Back to the file list |
 
 The view is a snapshot. Press **r** after an agent changes files. Ahead and
-behind compare with the last fetched upstream; Bloodmux never fetches. Diffs
-stop at 1 MiB.
+behind compare with the last fetched upstream. Diffs stop at 1 MiB.
+
+## Git actions
+
+| Key | Action |
+| --- | --- |
+| **s** / **u** | Stage or unstage the selected file immediately |
+| **c** | Enter a message and commit the staged changes |
+| **f** | Fetch from the default remote |
+| **p** | Pull the upstream branch with fast-forward only |
+| **P** | Push to the upstream branch, or set one on origin |
+| **m** | Type a local branch name to merge into the current branch |
+| **A** | Abort a conflicted merge, discarding conflict resolutions |
+
+For commit and merge, press **Enter** to review. Confirm with **y** or
+cancel with any other key. Fetch, pull, push and abort also require **y**.
+Confirmed operations run normal Git in a terminal, including configured
+hooks, signing and authentication. Only confirm in repositories you trust.
+Press **Enter** after Git exits to return to the refreshed panel.
+
+If a merge conflicts, review the affected files, resolve them in your editor,
+then stage them and commit. To cancel the merge instead, use **A**.
 
 ## Worktrees for parallel agents
 
@@ -43,7 +63,7 @@ followed by `git worktree prune`, or `git worktree remove`.
 
 ## Untrusted repositories
 
-Bloodmux runs git with an argument list, never a shell. For every call it
+For inspection, staging and worktree creation, Bloodmux runs Git directly with an argument list. It
 disables hooks (including `hook.<name>.command` from repository configuration),
 the filesystem monitor, filters defined in the repository's own configuration,
 external diff and textconv programs, submodule recursion and network access.
@@ -59,7 +79,7 @@ Consequences:
   (`git lfs install --local`) do not.
 * Submodule changes are not listed.
 
-This covers git calls made by Bloodmux. It does not sandbox the shells, editors
+These restrictions exclude the confirmed interactive actions above. It does not sandbox the shells, editors
 or agents you start.
 
 ## Agent status
@@ -112,7 +132,7 @@ Settings in `~/.config/bloodmux/config`:
 | `desktop_notify` | `false` | Also run `notify-send`, which works while detached |
 | `git_summary` | `true` | Show the Git line on the dashboard |
 
-Git commands run while you wait, and terminal output pauses meanwhile: at most
+Confirmed actions run in their own terminal. Other Git operations pause output for up to
 half a second for the dashboard line, ten seconds for the view and one minute
 for creating a worktree.
 

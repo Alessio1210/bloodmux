@@ -110,7 +110,8 @@ priv fn repeat(s: str, n: u64) -> str {
 // Keep registration IDs stable because tabs and notes refer to them.
 priv fn visible(a: App) -> Vec<u64> {
     let ids: Vec<u64> = [0]
-    for i in 1..a.labels.len() {
+    for offset in 1..a.labels.len() {
+        let i = a.labels.len() - offset
         if !a.labels[i].is_empty() { ids.push(i) }
     }
     ids
@@ -262,6 +263,11 @@ priv fn draw(mut a: App) needs { Native } {
 }
 
 priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
+    if a.mode == "git-run" {
+        let _ = Native.focus(a.ga.job,[])
+        Native.output(std.bytes.of_str("\x1b7\x1b[1;1H Git · Enter to return after completion\x1b8"))
+        return
+    }
     if is_view(a.mode) {
         view_render(mut a)
         return }
@@ -862,6 +868,17 @@ pub fn main() -> u8 {
         let mouse_button: i32 = 0
         loop {
             let k = Native.event(if a.mode == "term" && !prefix && a.edit.is_empty() { a.leader } else { -1 })
+            if a.ga.job >= 0 {
+                if k == 300 + a.ga.job {
+                    a.ga.job = -1
+                    a.mode = "git"
+                    refresh_git(mut a)
+                    draw(mut a)
+                    continue
+                }
+                if k < 256 { Native.input(a.ga.job,[k.to_u8()])
+                    continue }
+            }
             if k == 257 {
                 agent_events(mut a)
                 if a.mode == "term" { tab_bar(a) } else { draw(mut a) }

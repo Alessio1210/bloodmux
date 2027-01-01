@@ -104,6 +104,73 @@ def open_project(term, path):
     return term.expect('↑↓ select')
 
 
+def panel_actions(home):
+    repo = make_repo(home)
+    term = Terminal(home)
+    open_project(term, repo)
+    (repo / '-file [1]').write_text('content')
+    term.send('v')
+    term.expect('?  -file [1]')
+    term.send('s')
+    term.expect('Staged')
+    assert git(repo, 'diff', '--cached', '--name-only').strip() == '-file [1]'
+    term.send('u')
+    term.expect('Unstaged')
+    assert not git(repo, 'diff', '--cached', '--name-only')
+    term.send('s')
+    term.expect('Staged')
+
+    def confirm(keys, label, status=0):
+        term.send(keys)
+        term.expect(label)
+        term.send('y')
+        term.expect(f'[exit {status}] Press Enter to return')
+        term.send('\r')
+        term.expect('Git · demo')
+
+    message = 'Änderung $(touch injected) "quoted"'
+    confirm('c' + message + '\r', 'Commit staged changes')
+    assert git(repo, 'log', '-1', '--format=%s').strip() == message
+    assert not (repo / 'injected').exists()
+    term.send('P')
+    term.expect('Push main to origin/main')
+    term.send('n')
+    term.expect('Git · demo')
+    assert git(repo, 'rev-parse', 'origin/main') != git(repo, 'rev-parse', 'HEAD')
+    confirm('P', 'Push main to origin/main')
+    assert git(repo, 'rev-parse', 'origin/main') == git(repo, 'rev-parse', 'HEAD')
+    peer = home / 'peer'
+    git(home, 'clone', '-q', str(home / 'remote.git'), str(peer))
+    (peer / 'incoming').write_text('new data')
+    git(peer, 'add', '.')
+    git(peer, 'commit', '-qm', 'remote change')
+    git(peer, 'push')
+    confirm('f', 'Fetch from default remote')
+    term.expect('↓1')
+    confirm('p', 'Pull origin/main into main')
+    assert (repo / 'incoming').read_text() == 'new data'
+    git(repo, 'switch', '-qc', 'feature')
+    (repo / 'code.txt').write_text('feature')
+    git(repo, 'commit', '-qam', 'feature')
+    git(repo, 'switch', '-q', 'main')
+    term.send('m--abort\r')
+    term.expect('Enter a local branch name')
+    term.send('\x03')
+    confirm('mfeature\r', 'Merge feature into main')
+    assert (repo / 'code.txt').read_text() == 'feature'
+    git(repo, 'switch', '-qc', 'conflict')
+    (repo / 'code.txt').write_text('other')
+    git(repo, 'commit', '-qam', 'other')
+    git(repo, 'switch', '-q', 'main')
+    (repo / 'code.txt').write_text('ours')
+    git(repo, 'commit', '-qam', 'ours')
+    confirm('mconflict\r', 'Merge conflict into main', 1)
+    term.expect('UU  code.txt')
+    confirm('A', 'Abort merge')
+    assert (repo / 'code.txt').read_text() == 'ours'
+    assert not git(repo, 'status', '--porcelain')
+
+
 def view_and_diff(home):
     repo = make_repo(home)
     (repo / 'code.txt').write_text('one\nTWO changed\nthree\n\x1b]0;owned\x07\n')
@@ -268,6 +335,6 @@ def agents(home):
 
 
 if __name__ == '__main__':
-    for test in [view_and_diff, worktrees, hostile_repository, agents]:
+    for test in [view_and_diff, panel_actions, worktrees, hostile_repository, agents]:
         sandbox(test)
         print(f'{test.__name__} passed')

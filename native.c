@@ -471,6 +471,29 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
     if (tty)
       setenv("BLOODMUX_TTY", tty, 1);
     setenv("TERM", "xterm-256color", 1);
+    if (!strcmp(exe, "@git-action")) {
+      // The script is constant. Pass every user value as a separate argument.
+      char *copy = malloc(alen + 1);
+      if (!copy) _exit(126);
+      memcpy(copy, arg, alen);
+      copy[alen] = 0;
+      char *argv[24] = {
+          "sh", "-c",
+          "git --no-pager --literal-pathspecs \"$@\"; "
+          "printf '\\n[exit %s] Press Enter to return' \"$?\"; read -r answer",
+          "bloodmux"};
+      int argc = 4;
+      for (size_t i = 0; i < alen; i += strlen(copy + i) + 1) {
+        if (argc >= 23) _exit(126);
+        argv[argc++] = copy + i;
+      }
+      unsetenv("GIT_DIR");
+      unsetenv("GIT_WORK_TREE");
+      unsetenv("GIT_INDEX_FILE");
+      unsetenv("GIT_COMMON_DIR");
+      execv("/bin/sh", argv);
+      _exit(127);
+    }
     if (!strcmp(exe, "@private"))
       execl("/bin/sh", "sh", "-c",
             "git init && gh repo create \"$1\" --private --source=. "

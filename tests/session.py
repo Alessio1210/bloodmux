@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as tmp:
     expect('resume-kept')
     send('exit\r')
     expect(' 1 Build logs ')
-    for key in ['exit\r', 'j\rexit\r']:
+    for key in ['exit\r', 'k\rexit\r']:
         send(key)
         expect('exit')
         expect('↑↓ select')
@@ -164,9 +164,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len((home / 'gh.log').read_text().splitlines()) == 1
     stop('q')
     start(home)
-    send('jrAlpha App\r')
+    send('jjjrAlpha App\r')
     expect('Project renamed')
-    send('jd')
+    send('kd')
     expect('Press d again')
     send('d')
     expect('Trash? [y/N]')
@@ -239,7 +239,7 @@ with tempfile.TemporaryDirectory() as tmp:
         marker = f'{position}/14' if position else 'New'
         assert f'\x1b[38;5;111m{marker}\x1b[0m'.encode() in frame
         if position:
-            assert f'{home}/demo{position:02}'.encode() in frame
+            assert f'{home}/demo{15-position:02}'.encode() in frame
 
     for pos in range(1, 15):
         scroll('j' if pos == 1 else '\x1b[B' if pos == 2 else wheel_down, pos)
