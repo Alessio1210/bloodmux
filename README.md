@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="112" height="112" alt="Bloodmux logo">
+<img src="assets/bloodmux-logo.svg" width="112" height="112" alt="Bloodmux logo">
 
 # Bloodmux
 
