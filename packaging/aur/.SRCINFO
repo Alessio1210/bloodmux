@@ -1,0 +1,23 @@
+pkgbase = bloodmux-bin
+	pkgdesc = Terminal multiplexer for Neovim and coding agents with per-project sessions and Git worktrees
+	pkgver = 0.2.0
+	pkgrel = 1
+	url = https://github.com/Alessio1210/bloodmux
+	arch = x86_64
+	license = MIT
+	depends = glibc>=2.38
+	depends = libvterm
+	depends = bash
+	optdepends = git: worktrees, diffs and source control
+	optdepends = neovim: edit notes and configuration
+	optdepends = github-cli: create private GitHub repositories
+	optdepends = glib2: move removed projects to the trash
+	optdepends = libnotify: desktop notifications
+	provides = bloodmux=0.2.0
+	conflicts = bloodmux
+	options = !strip
+	options = !debug
+	source = https://github.com/Alessio1210/bloodmux/releases/download/v0.2.0/bloodmux-v0.2.0-linux-x86_64.tar.gz
+	sha256sums = e0320f88c4be22a02faf41afad596a54c9fe4ee59e0547a716007570c55a4f32
+
+pkgname = bloodmux-bin

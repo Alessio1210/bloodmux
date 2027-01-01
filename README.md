@@ -29,6 +29,19 @@ See [mouse controls and updates](docs/workspaces.md#mouse-controls) and the [Win
 
 The walkthrough uses a temporary home and a local stand-in for an agent. No account or API key needed. You can also [report a bug](https://github.com/Alessio1210/bloodmux/issues/new?template=bug.md) or [pick a first issue](https://github.com/Alessio1210/bloodmux/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22). See the [contribution guide](CONTRIBUTING.md) and [roadmap](docs/roadmap.md).
 
+## Install on Arch Linux (x86-64)
+
+The [PKGBUILD](packaging/aur/PKGBUILD) downloads the Linux release and checks its SHA-256 checksum. With Git and `base-devel` installed, run these commands as a regular user.
+
+```sh
+git clone https://github.com/Alessio1210/bloodmux
+cd bloodmux/packaging/aur
+makepkg -si
+/usr/bin/bmux
+```
+
+To update, run `git pull --ff-only` and `makepkg -si` in the same directory. If you previously ran `make install`, use `type -a bmux` to check which copy your shell starts.
+
 ## Build from source
 
 Install [Blood](https://blood-lang.org/) 0.0.29, Clang, LLD, Make and the

@@ -10,3 +10,8 @@
 __pycache__/
 /screen-test
 /dist/
+
+/packaging/aur/pkg/
+/packaging/aur/src/
+/packaging/aur/*.tar.gz
+/packaging/aur/*.pkg.tar.*

@@ -1,0 +1,29 @@
+# Maintainer: Alessio1210 <https://github.com/Alessio1210/bloodmux/issues>
+pkgname=bloodmux-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Terminal multiplexer for Neovim and coding agents with per-project sessions and Git worktrees'
+arch=('x86_64')
+url='https://github.com/Alessio1210/bloodmux'
+license=('MIT')
+depends=('glibc>=2.38' 'libvterm' 'bash')
+optdepends=('git: worktrees, diffs and source control'
+            'neovim: edit notes and configuration'
+            'github-cli: create private GitHub repositories'
+            'glib2: move removed projects to the trash'
+            'libnotify: desktop notifications')
+provides=("bloodmux=$pkgver")
+conflicts=('bloodmux')
+options=('!strip' '!debug')
+source=("$url/releases/download/v$pkgver/bloodmux-v$pkgver-linux-x86_64.tar.gz")
+sha256sums=('e0320f88c4be22a02faf41afad596a54c9fe4ee59e0547a716007570c55a4f32')
+
+package() {
+    cd "bloodmux-v$pkgver-linux-x86_64"
+    install -Dm755 bloodmux "$pkgdir/usr/bin/bloodmux"
+    ln -s bloodmux "$pkgdir/usr/bin/bmux"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md config.example
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/docs" docs/*.md
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/assets" assets/*
+}
