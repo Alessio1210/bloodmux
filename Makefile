@@ -21,6 +21,7 @@ test: build
 	ASAN_OPTIONS=detect_leaks=0 ./screen-test 500
 	python3 tests/session.py
 	python3 -B tests/git_agents.py
+	python3 -B tests/agents.py
 	python3 -B tests/workspaces.py
 	python3 -B tests/mouse.py
 	python3 -B tests/update.py

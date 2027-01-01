@@ -7,6 +7,8 @@ root = ~/projects
 editor = nvim
 # :agent reads this on each launch. Use claude for Claude Code.
 agent = codex
+# Extra agents to offer in :launch, separated by commas.
+# agents = my-agent
 # true starts Codex without approval prompts or sandboxing.
 codex_yolo = false
 

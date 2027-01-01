@@ -32,6 +32,12 @@ priv extern service Native {
     priv fn ga_state(id: i32, mut note: [u8], mut quiet: i32) -> i32 = "bm_ga_state";
     priv fn ga_next(mut note: [u8]) -> i32 = "bm_ga_next";
     priv fn ga_closed(id: i32, mut code: i32) -> i32 = "bm_ga_closed";
+    priv fn ga_which(name: [u8]) -> i32 = "bm_ga_which";
+    priv fn ga_agent(id: i32) -> i32 = "bm_ga_agent";
+    priv fn ga_draft(id: i32, text: [u8], hold: i32) = "bm_ga_draft";
+    priv fn ga_request(mut out: [u8]) -> i64 = "bm_ga_request";
+    priv fn ga_reply(text: [u8]) = "bm_ga_reply";
+    priv fn cli_send(path: [u8], args: [u8]) -> i32 = "bm_cli_send";
 }
 
 priv struct Tab {
@@ -307,7 +313,7 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
     if !scrolling {
         if a.mode == "home" { screen.push("\x1b[?1000h\x1b[?1006h") }
         let bar = repeat("─", w - 2)
-        screen.push("${dim}╭$bar╮\x1b[2;1H│ ${white}Bloodmux$reset  ${dim}Project sessions\x1b[2;${w - 5}H v0.1│\x1b[3;1H╰$bar╯")
+        screen.push("${dim}╭$bar╮\x1b[2;1H│ ${white}Bloodmux$reset  ${dim}Project sessions\x1b[2;${w - 5}H v0.2│\x1b[3;1H╰$bar╯")
     }
     let left = if w >= 80 { w / 3 } else { w - 5 }
     let count = (h - 8) / 4
@@ -377,7 +383,9 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
     if scrolling { screen.push("$reset\x1b[${h-2};1H\x1b[K") }
     else { screen.push("$reset\x1b[${h};2H${dim}${clip(help,w-3)}$reset\x1b[${h-2};3H${blue}${clip(a.message,w-5)}$reset") }
     if a.mode != "home" {
-        screen.push("\x1b[${h-1};3H$white${a.mode} $reset${clip(a.line,w-5-a.mode.len())}\x1b[?25h")
+        let room = w-5-a.mode.len()
+        let skip = if a.line.len() > room { a.line.len()-room } else { 0 }
+        screen.push("\x1b[${h-1};3H$white${a.mode} $reset${clean(a.line,room,skip)}\x1b[?25h")
     }
     screen.push("\x1b[?2026l")
     Native.output(std.bytes.of_str(screen))
@@ -394,7 +402,7 @@ priv fn completions(line: str, labels: Vec<str>) -> Vec<str> {
             }
         }
     } else {
-        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach","git","diff","agents","wt","find","restore","save","update","upgrade","template"] {
+        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","launch","task","send","health","log","notes","worksheet","config","github","detach","git","diff","agents","wt","find","restore","save","update","upgrade","template"] {
             if cmd.starts_with(line) { matches.push(cmd.clone()) }
         }
     }
@@ -715,6 +723,7 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs }
     else if cmd == "new" { prompt(mut a,"Project name") }
     else if cmd == "open" { prompt(mut a,"Folder") }
     else if cmd == "agents" { open_view(mut a,"agents") }
+    else if cmd == "send" { send_command(mut a,line[cmd.len()..line.len()]) }
     else if a.selected == 0 { a.message = "Select a project first" }
     else if cmd == "git" || cmd == "diff" { show_git(mut a) }
     else if cmd == "wt" || cmd == "worktree" { worktree_command(mut a,words) }
@@ -723,11 +732,13 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs }
     else if cmd == "tab" || cmd == "newtab" { let shell = a.shell.clone()
         launch(mut a,short(shell),shell,"") }
     else if cmd == "agent" {
-        let config = std.sys.Fs.read_text("${a.home}/.config/bloodmux/config") ?? ""
-        let agent = setting(config,"agent","codex")
-        let arg = if setting(config,"codex_yolo","false") == "true" && short(agent) == "codex" { "--yolo" } else { "" }
-        launch(mut a,short(agent),agent,arg)
-        if a.mode == "term" { Native.ga_track(a.current) } }
+        if words.len() == 1 { launch_agent(mut a,setting(configured(mut a),"agent","codex"),"") }
+        else if words.len() == 2 && installed(words[1]) { launch_agent(mut a,words[1],"") }
+        else { a.message = "Agent is not installed. Use :launch to choose one." } }
+    else if cmd == "launch" { open_launcher(mut a) }
+    else if cmd == "task" { start_task(mut a,line[cmd.len()..line.len()]) }
+    else if cmd == "health" { open_health(mut a) }
+    else if cmd == "log" || cmd == "history" { open_log(mut a) }
     else if cmd == "nvim" { let editor = a.editor.clone()
         launch(mut a,short(editor),editor,".") }
     else if cmd == "notes" || cmd == "worksheet" {
@@ -788,22 +799,26 @@ priv fn submit(mut a: App) needs { Native, std.os.Libc, std.sys.Fs } {
         return
     }
     a.mode = "home"
+    if register_project(mut a,path) { open_project(mut a) }
+}
+
+// Selects the folder's project, adding it to the list when it is new.
+priv fn register_project(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     for i in 1..a.projects.len() {
         if a.projects[i] == path {
-            if a.labels[i].is_empty() && !label(mut a,i,short(path)) { return }
+            if a.labels[i].is_empty() && !label(mut a,i,short(path)) { return false }
             a.selected = i
-            open_project(mut a)
-            return }
+            return true }
     }
     let data = "${std.text.join(a.projects,"\n")}\n$path\n"
     if (try std.sys.Fs.write_atomic("${a.state}/projects",std.bytes.of_str(data))) is .Err(_) {
         a.message = "Could not save project list"
-        return
+        return false
     }
     a.selected = a.projects.len()
     a.projects.push(path.clone())
     a.labels.push(short(path))
-    open_project(mut a)
+    true
 }
 
 pub fn main() -> u8 {
@@ -843,8 +858,14 @@ pub fn main() -> u8 {
         a.mouse_context = setting(config,"mouse_context","false") == "true"
         a.ga.summaries = setting(config,"git_summary","true") == "true"
         let args = std.os.args()
+        if args.len() > 0 && args[0] == "send" {
+            let packed = ""
+            for i in 1..args.len() { packed.push(args[i])
+                packed.push("\x00") }
+            return Native.cli_send(std.bytes.of_str("$state/session.sock"),std.bytes.of_str(packed)).to_u8()
+        }
         if args.len() > 0 {
-            std.os.write_stderr(std.bytes.of_str("Bloodmux 0.2.0   Run bmux in a terminal. Ctrl+${leader} then : opens commands.\n"))
+            std.os.write_stderr(std.bytes.of_str("Bloodmux 0.2.0   Run bmux in a terminal. Ctrl+${leader} then : opens commands.\nbmux send [--to AGENT] [--file PATH] [TEXT] drafts text into a running agent.\n"))
             return 0
         }
         let start = Native.start(std.bytes.of_str("$state/session.sock"))
@@ -895,6 +916,11 @@ pub fn main() -> u8 {
                 draw(mut a)
                 continue
             }
+            if k == 259 {
+                draft_request(mut a)
+                if a.mode == "term" { tab_bar(a) } else { draw(mut a) }
+                continue
+            }
             if k == 257 {
                 agent_events(mut a)
                 if a.mode == "term" { tab_bar(a) } else { draw(mut a) }
@@ -906,10 +932,15 @@ pub fn main() -> u8 {
                 let latest = if k != 258 || Native.config_changed(std.bytes.of_str(config_path)) == 1 { std.sys.Fs.read_text(config_path) ?? "" } else { "" }
                 // An empty read is usually a save caught halfway through.
                 let changed = !latest.is_empty() && latest != a.config
+                let old_mouse = a.mouse
+                let old_context = a.mouse_context
                 if changed { reload_config(mut a,latest) }
                 if k == 258 {
                     if Native.save_due() == 1 { autosave(mut a) }
-                    if changed && a.mode == "term" { draw(mut a) }
+                    if changed && a.mode == "term" {
+                        if old_mouse != a.mouse || old_context != a.mouse_context { draw(mut a) }
+                        else { tab_bar(a) }
+                    }
                     else if changed || a.mode == "agents" { draw(mut a) }
                     continue
                 }
@@ -1146,6 +1177,8 @@ pub fn main() -> u8 {
                     submit(mut a)
                     if k == 121 && a.mode == "term" { launch(mut a,"GitHub","@private",name) }
                 }
+            } else if k >= 128 && k < 256 {
+                type_utf8(mut a,k)
             } else if k == 13 { submit(mut a) }
             else if k == 127 || k == 8 {
                 if !a.line.is_empty() { a.line = a.line[0..a.line.floor_char_boundary(a.line.len()-1)].clone() }

@@ -55,3 +55,40 @@ def disabled(home):
 
 sandbox(disabled)
 print('Mouse config reload and wheel passed')
+
+
+def selection(home):
+    from agents import received, stubs, until
+    from git_agents import make_repo
+    repo = make_repo(home)
+    stubs(home, 'codex', 'claude')
+    config = home / '.config/bloodmux/config'
+    config.parent.mkdir(parents=True)
+    config.write_text('mouse_context = true\n')
+    t = Terminal(home)
+    t.send(f'o{repo}\r')
+    t.expect(' 1 sh ')
+    t.send('\x02:agent\r')
+    t.expect('codex-ready')
+    t.send('\x021')
+    t.send("printf '\\033[2J\\033[Hhello world\\n'\r")
+    t.expect('hello world')
+    t.drain(.15)
+    drag(t, 11, 2, 1, 2)
+    t.expect('Draft added to codex')
+    expected = [b'\x1b[200~hello world\x1b[201~']
+    until(lambda: received(home, 'codex') == expected)
+    t.send('\x02:agent claude\r')
+    t.expect('claude-ready')
+    t.send('\x021')
+    t.expect('hello world')
+    drag(t, 1, 2, 5, 2)
+    t.expect('Send to which agent?')
+    t.send('\x1b')
+    t.drain(.15)
+    assert received(home, 'codex') == expected
+    assert received(home, 'claude') == [b'']
+
+
+sandbox(selection)
+print('Mouse selection drafts and agent picker passed')

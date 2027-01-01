@@ -17,6 +17,7 @@ number of changes. Press **v** there, **Ctrl+b g** in a shell, or run `:git`.
 | **t** | | All changes, staged only, unstaged only |
 | **r** | Refresh | |
 | **w** | Worktrees | |
+| **l** | [History graph](agents.md#history) | |
 | **q** or **Esc** | Back | Back to the file list |
 
 The view is a snapshot. Press **r** after an agent changes files. Ahead and
@@ -28,6 +29,7 @@ behind compare with the last fetched upstream. Diffs stop at 1 MiB.
 | --- | --- |
 | **s** / **u** | Stage or unstage the selected file immediately |
 | **c** | Enter a message and commit the staged changes |
+| **C** | [Stage everything and commit](agents.md#commit-everything) |
 | **f** | Fetch from the default remote |
 | **p** | Pull the upstream branch with fast-forward only |
 | **P** | Push to the upstream branch, or set one on origin |
@@ -84,7 +86,7 @@ or agents you start.
 
 ## Agent status
 
-Tabs started with `:agent` are tracked. Open the list with **a** on the
+Tabs started with `:agent`, `:launch` or `:task` are tracked. Open the list with **a** on the
 dashboard, **Ctrl+b a** in a shell, or `:agents`. **Enter** jumps to an agent.
 
 | Status | Meaning |

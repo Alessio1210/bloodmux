@@ -27,16 +27,6 @@ typedef struct {
 } Transfer;
 #define BM_VERSION 0x424d555800000004ULL
 static int ack_fd = -1;
-static int exact_read(int fd, void *buf, size_t n) {
-  while (n) {
-    ssize_t k = read(fd, buf, n);
-    if (k <= 0)
-      return 0;
-    buf = (char *)buf + k;
-    n -= k;
-  }
-  return 1;
-}
 
 static int resume_server(int fd) {
   Transfer h;
@@ -218,4 +208,10 @@ int bm_upgrade(const char *data, size_t n) {
     waitpid(pid, NULL, 0);
   }
   return 0;
+}
+
+// 1 while the pane runs a program that Bloodmux started as an agent.
+int bm_ga_agent(int id) {
+  return id >= 0 && id < capacity && panes[id].vt && panes[id].agent.tracked &&
+         !panes[id].agent.exited;
 }

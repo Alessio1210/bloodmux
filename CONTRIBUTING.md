@@ -21,6 +21,7 @@ The tests run with a temporary home directory. They do not touch your sessions.
 | --- | --- |
 | `main.blood` | Dashboard, commands, tabs, panes and persistence |
 | `git_agents.blood`, `git_agents.c` | Git view, worktrees and agent status |
+| `agents.blood`, `context.inc` | Launcher, tasks, drafts, health and history |
 | `workspaces.blood` | Restore, templates, finder and live config |
 | `native.c`, `runtime.inc` | PTYs, the server, painting and live upgrades |
 | `screen.c` | Screen cells and scrollback on top of libvterm's parser |

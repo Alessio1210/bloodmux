@@ -389,7 +389,7 @@ with tempfile.TemporaryDirectory() as tmp:
     config.parent.mkdir(parents=True)
     for name in ['codex', 'claude']:
         stub = home / name
-        stub.write_text('#!/bin/sh\necho "${0##*/}:$#:$1" >> "$HOME/agents"\n')
+        stub.write_text('#!/bin/sh\necho "${0##*/}:$#:$1" >> "$HOME/agents"\necho "${0##*/}-recorded"\n')
         stub.chmod(0o700)
     config.write_text('agent = codex\ncodex_yolo = true\n')
     start(home)
@@ -397,10 +397,12 @@ with tempfile.TemporaryDirectory() as tmp:
     expect(' 1 bash ')
     send('\x02:agent\r')
     expect(' 2 codex ')
+    expect('codex-recorded')
     expect(' 1 bash ')
     config.write_text('agent = claude\ncodex_yolo = true\n')
     send('\x02:agent\r')
     expect(' 2 claude ')
+    expect('claude-recorded')
     expect(' 1 bash ')
     assert (home/'agents').read_text() == 'codex:1:--yolo\nclaude:0:\n'
     send('\x02+\x02-')
