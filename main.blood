@@ -14,6 +14,14 @@ priv extern service Native {
     priv fn kill_tab(id: i32) = "bm_kill_tab";
     priv fn detach() = "bm_detach";
     priv fn finish() = "bm_finish";
+    priv fn pending() -> i32 = "bm_pending";
+    priv fn ga_git(path: [u8], args: [u8], mut out: [u8], mut status: i32, timeout: i32) -> i64 = "bm_ga_git";
+    priv fn ga_line(text: [u8], mut out: [u8], cols: i32, skip: i32) -> i64 = "bm_ga_line";
+    priv fn ga_desktop(text: [u8]) = "bm_ga_desktop";
+    priv fn ga_track(id: i32) = "bm_ga_track";
+    priv fn ga_state(id: i32, mut note: [u8], mut quiet: i32) -> i32 = "bm_ga_state";
+    priv fn ga_next(mut note: [u8]) -> i32 = "bm_ga_next";
+    priv fn ga_closed(id: i32, mut code: i32) -> i32 = "bm_ga_closed";
 }
 
 priv struct Tab {
@@ -46,6 +54,7 @@ priv struct App {
     mode: str = "home"
     line: str = ""
     message: str = ""
+    ga: GaState = GaState {}
 }
 
 priv fn setting(config: str, key: str, fallback: str) -> str {
@@ -186,12 +195,17 @@ priv fn tab_bar(a: App) needs { Native } {
                     "$pos/${(t.tree.len()+1)/2} "
                 } else { "" }
                 if t.id == a.current && a.zoomed { mark = "zoom $mark" }
+                if tab_status(t).starts_with("waiting") { mark = "! $mark" }
                 let title = " ${i+1} $mark${t.title} "
                 if t.id == a.current { bar.push(active) }
                 bar.push(clip(title,room))
                 bar.push(idle)
             }
         }
+    }
+    if !a.ga.notice.is_empty() && a.edit.is_empty() && width >= 40 {
+        let notice = clean(" ${a.ga.notice} ",width / 2,0)
+        bar.push("\x1b[1;${width - notice.len()}H\x1b[0;48;5;214;38;5;232m$notice")
     }
     bar.push("\x1b[0m\x1b8")
     Native.output(std.bytes.of_str(bar))
@@ -239,6 +253,9 @@ priv fn draw(mut a: App) needs { Native } {
 }
 
 priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
+    if is_view(a.mode) {
+        view_render(mut a)
+        return }
     if a.mode == "term" {
         if a.current == a.config_id { a.zoomed = Native.focus(a.current,[]) == 0 }
         else {
@@ -317,18 +334,21 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
             }
         } else {
             screen.push("\x1b[$y;${x}H${white}${clip(a.labels[a.selected],w-x)}$reset\x1b[${y+1};${x}H$dim${clip(a.projects[a.selected],w-x)}")
+            screen.push("\x1b[${y+2};${x}H$dim${clean(git_summary(mut a,scrolling),w-x,0)}")
             let row = y + 3
             let number: u64 = 0
             for t in a.tabs {
                 if t.project == a.selected && row < h - 2 {
                     number += 1
-                    screen.push("\x1b[$row;${x}H${blue}$number  $reset${clip(t.title,w-x-4)}")
+                    let status = tab_status(t)
+                    let shown = if status.is_empty() { t.title.clone() } else { "${t.title}  · $status" }
+                    screen.push("\x1b[$row;${x}H${blue}$number  $reset${clean(shown,w-x-4,0)}")
                     row += 1
                 }
             }
         }
     }
-    let help = if a.mode == "home" { "↑↓ select  r rename  dd trash  Enter open  c new  o existing  : commands  q quit" } else if a.mode == ":" { "Tab complete   Enter run   Esc cancel   opws [name]   nvim   agent   notes" } else if a.mode == "Folder" { "Tab complete folder   Enter open   Esc cancel" } else if a.mode == "Trash? [y/N]" { "y move folder to Trash   Esc cancel" } else { "Enter confirm   Esc cancel" }
+    let help = if a.mode == "home" { "↑↓ select  r rename  dd trash  Enter open  c new  o existing  : commands  v git  a agents  q quit" } else if a.mode == ":" { "Tab complete   Enter run   Esc cancel   opws [name]   nvim   agent   notes" } else if a.mode == "Folder" { "Tab complete folder   Enter open   Esc cancel" } else if a.mode == "Trash? [y/N]" { "y move folder to Trash   Esc cancel" } else { "Enter confirm   Esc cancel" }
     if scrolling { screen.push("$reset\x1b[${h-2};1H\x1b[K") }
     else { screen.push("$reset\x1b[${h};2H${dim}${clip(help,w-3)}$reset\x1b[${h-2};3H${blue}${clip(a.message,w-5)}$reset") }
     if a.mode != "home" {
@@ -349,7 +369,7 @@ priv fn completions(line: str, labels: Vec<str>) -> Vec<str> {
             }
         }
     } else {
-        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach"] {
+        for cmd in ["opws","openworkspace","open","new","newtab","tab","tabs","next","prev","nvim","agent","notes","worksheet","config","github","detach","git","diff","agents","wt"] {
             if cmd.starts_with(line) { matches.push(cmd.clone()) }
         }
     }
@@ -648,7 +668,10 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs }
     else if cmd == "github" { launch(mut a,"GitHub","@login","") }
     else if cmd == "new" { prompt(mut a,"Project name") }
     else if cmd == "open" { prompt(mut a,"Folder") }
+    else if cmd == "agents" { open_view(mut a,"agents") }
     else if a.selected == 0 { a.message = "Select a project first" }
+    else if cmd == "git" || cmd == "diff" { show_git(mut a) }
+    else if cmd == "wt" || cmd == "worktree" { worktree_command(mut a,words) }
     else if cmd == "next" || cmd == "prev" { cycle(mut a,cmd == "prev") }
     else if cmd == "tab" || cmd == "newtab" { let shell = a.shell.clone()
         launch(mut a,short(shell),shell,"") }
@@ -656,7 +679,8 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs }
         let config = std.sys.Fs.read_text("${a.home}/.config/bloodmux/config") ?? ""
         let agent = setting(config,"agent","codex")
         let arg = if setting(config,"codex_yolo","false") == "true" && short(agent) == "codex" { "--yolo" } else { "" }
-        launch(mut a,short(agent),agent,arg) }
+        launch(mut a,short(agent),agent,arg)
+        if a.mode == "term" { Native.ga_track(a.current) } }
     else if cmd == "nvim" { let editor = a.editor.clone()
         launch(mut a,short(editor),editor,".") }
     else if cmd == "notes" || cmd == "worksheet" {
@@ -676,6 +700,11 @@ priv fn submit(mut a: App) needs { Native, std.os.Libc, std.sys.Fs } {
     let line = a.line.trim().clone()
     if a.mode == ":" { command(mut a,line)
         return }
+    if a.mode == "Branch" {
+        a.mode = "home"
+        create_worktree(mut a,line)
+        return
+    }
     if a.mode == "Rename" {
         if line.is_empty() || line.starts_with("/") {
             a.message = "Enter a name, not a path"
@@ -763,6 +792,7 @@ pub fn main() -> u8 {
             vertical: vertical.byte(0).to_i32(), horizontal: horizontal.byte(0).to_i32(),
             switch_pane: switch_pane.byte(0).to_i32(),
             leader: leader.byte(0).to_i32() & 31, projects: [""], labels: ["+ New Project"], tabs: [] }
+        a.ga.summaries = setting(config,"git_summary","true") == "true"
         let args = std.os.args()
         if args.len() > 0 {
             std.os.write_stderr(std.bytes.of_str("Bloodmux 0.1.0   Run bmux in a terminal. Ctrl+${leader} then : opens commands.\n"))
@@ -792,6 +822,17 @@ pub fn main() -> u8 {
         let mouse_button: i32 = 0
         loop {
             let k = Native.event(if a.mode == "term" && !prefix && a.edit.is_empty() { a.leader } else { -1 })
+            if k == 257 {
+                agent_events(mut a)
+                if a.mode == "term" { tab_bar(a) } else { draw(mut a) }
+                continue
+            }
+            if k >= 300 {
+                agent_closed(mut a,k - 300)
+            } else if k < 256 && !a.ga.notice.is_empty() {
+                a.ga.notice = ""
+                if a.mode == "term" { tab_bar(a) }
+            }
             if k < 256 && !a.edit.is_empty() {
                 let moving = a.edit == "Move pane"
                 edit_tab(mut a,k)
@@ -886,6 +927,7 @@ pub fn main() -> u8 {
                     continue }
             } else if k == 256 { draw(mut a)
                 continue }
+            else if is_view(a.mode) { view_key(mut a,k) }
             else if a.mode == "term" {
                 if !prefix {
                     if k == a.leader { prefix = true }
@@ -910,6 +952,11 @@ pub fn main() -> u8 {
                     a.line = ""
                     a.message = "Enter save · Esc cancel"
                     tab_bar(a)
+                    continue
+                }
+                if (k == 103 || k == 97) && a.current != a.config_id {
+                    command(mut a,if k == 103 { "git" } else { "agents" })
+                    draw(mut a)
                     continue
                 }
                 if k >= 49 && k <= 57 {
@@ -971,6 +1018,8 @@ pub fn main() -> u8 {
                 else if k == 99 { prompt(mut a,"Project name") }
                 else if k == 111 { prompt(mut a,"Folder") }
                 else if k == 103 { command(mut a,"github") }
+                else if k == 118 { command(mut a,"git") }
+                else if k == 97 { command(mut a,"agents") }
                 else if k == 58 { prompt(mut a,":") }
                 else if k == 114 && a.selected > 0 { prompt(mut a,"Rename") }
                 else if k == 100 && a.selected > 0 {

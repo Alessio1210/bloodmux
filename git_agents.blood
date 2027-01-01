@@ -1,0 +1,676 @@
+namespace bloodmux
+
+// Git view, diff viewer, worktrees and agent status. See docs/git-agents.md.
+
+priv struct GitFile {
+    code: str
+    path: str
+    old: str = ""
+}
+
+priv struct GitStatus {
+    branch: str = ""
+    upstream: str = ""
+    unborn: bool = false
+    has_ab: bool = false
+    ahead: u64 = 0
+    behind: u64 = 0
+    files: Vec<GitFile> = []
+}
+
+priv struct Worktree {
+    path: str
+    branch: str = ""
+    note: str = ""
+}
+
+priv struct GitResult {
+    code: i32
+    text: str
+}
+
+priv struct GaState {
+    back: bool = false
+    dir: str = ""
+    error: str = ""
+    status: GitStatus = GitStatus {}
+    sel: u64 = 0
+    rows: Vec<str> = []
+    top: u64 = 0
+    side: u64 = 0
+    which: u64 = 0
+    trees: Vec<Worktree> = []
+    agents: Vec<i32> = []
+    history: Vec<str> = []
+    notice: str = ""
+    escape: i32 = 0
+    number: i32 = 0
+    summaries: bool = true
+    summary_id: u64 = 0
+    summary: str = ""
+}
+
+// Arguments go to git as an argument vector, never through a shell.
+priv fn git(dir: str, args: Vec<str>, timeout: i32) -> GitResult needs { Native } {
+    let packed = ""
+    for arg in args {
+        packed.push(arg)
+        packed.push("\x00")
+    }
+    let out = std.Vec.filled(1048576u64, 0u8)
+    let code: i32 = -1
+    let n = Native.ga_git(std.bytes.of_str(dir),std.bytes.of_str(packed),mut out,mut code,timeout)
+    let count = n.to_u64()
+    GitResult { code, text: std.text.from_utf8_lossy(out.view_of()[0..count]) }
+}
+
+priv fn git_error(result: GitResult) -> str {
+    if result.code == -2 { return "Git took too long" }
+    if result.code == -1 { return "Cannot run git safely in this folder" }
+    for line in result.text.lines() {
+        if line.starts_with("fatal: ") || line.starts_with("error: ") { return line.clone() }
+    }
+    for line in result.text.lines() {
+        if !line.trim().is_empty() { return line.clone() }
+    }
+    "Git failed"
+}
+
+// Untrusted text passes through here before it reaches the terminal.
+priv fn clean(text: str, cols: u64, skip: u64) -> str needs { Native } {
+    let out = std.Vec.filled(cols * 8 + 16, 0u8)
+    let n = Native.ga_line(std.bytes.of_str(text),mut out,cols.to_i32(),skip.to_i32())
+    std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()])
+}
+
+priv fn after_fields(line: str, count: u64) -> str {
+    let words = line.split(" ")
+    let rest = ""
+    for i in count..words.len() {
+        if i > count { rest.push(" ") }
+        rest.push(words[i])
+    }
+    rest
+}
+
+priv fn parse_status(text: str) -> GitStatus {
+    let s = GitStatus {}
+    let parts = text.split("\x00")
+    let i: u64 = 0
+    while i < parts.len() {
+        let line = parts[i].clone()
+        i += 1
+        if line.starts_with("# branch.oid ") { s.unborn = line.ends_with("(initial)") }
+        else if line.starts_with("# branch.head ") { s.branch = after_fields(line,2) }
+        else if line.starts_with("# branch.upstream ") { s.upstream = after_fields(line,2) }
+        else if line.starts_with("# branch.ab ") {
+            let words = line.split(" ")
+            if words.len() == 4 {
+                s.has_ab = true
+                s.ahead = std.num.parse_u64(words[2].replace("+","")) ?? 0
+                s.behind = std.num.parse_u64(words[3].replace("-","")) ?? 0
+            }
+        } else if line.starts_with("1 ") {
+            s.files.push(GitFile { code: line[2..4].clone(), path: after_fields(line,8) })
+        } else if line.starts_with("u ") {
+            s.files.push(GitFile { code: line[2..4].clone(), path: after_fields(line,10) })
+        } else if line.starts_with("2 ") && i < parts.len() {
+            s.files.push(GitFile { code: line[2..4].clone(), path: after_fields(line,9), old: parts[i].clone() })
+            i += 1
+        } else if line.starts_with("? ") {
+            s.files.push(GitFile { code: "??", path: line[2..line.len()].clone() })
+        }
+    }
+    s
+}
+
+priv fn tracking(s: GitStatus) -> str {
+    if s.upstream.is_empty() { return "no upstream" }
+    if !s.has_ab { return "${s.upstream} (missing)" }
+    "${s.upstream}  ↑${s.ahead} ↓${s.behind}"
+}
+
+priv fn parse_worktrees(text: str) -> Vec<Worktree> {
+    let result: Vec<Worktree> = []
+    for field in text.split("\x00") {
+        if field.starts_with("worktree ") {
+            result.push(Worktree { path: field[9..field.len()].clone() })
+            continue
+        }
+        if result.is_empty() { continue }
+        let i = result.len() - 1
+        if field.starts_with("branch refs/heads/") { result[i].branch = field[18..field.len()].clone() }
+        else if field == "detached" { result[i].branch = "(detached)" }
+        else if field == "bare" { result[i].note = "bare" }
+        else if field.starts_with("prunable") { result[i].note = "missing" }
+        else if field.starts_with("locked") { result[i].note = "locked" }
+    }
+    result
+}
+
+// Stricter than git: names also become folder names and command words.
+priv fn safe_branch(name: str) -> bool {
+    if name.is_empty() || name.len() > 100 || name.starts_with("-") || name.starts_with(".") ||
+        name.starts_with("/") || name.ends_with("/") || name.contains("..") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95 || b == 47) { return false }
+    }
+    true
+}
+
+priv fn plain(path: str) -> bool {
+    for i in 0..path.len() {
+        if path.byte(i) < 32 || path.byte(i) == 127 { return false }
+    }
+    path.starts_with("/")
+}
+
+priv fn is_view(mode: str) -> bool {
+    mode == "git" || mode == "diff" || mode == "trees" || mode == "agents"
+}
+
+priv fn open_view(mut a: App, mode: str) {
+    if !is_view(a.mode) { a.ga.back = a.current >= 0 }
+    a.mode = mode.clone()
+    a.message = ""
+    a.line = ""
+    a.edit = ""
+    a.ga.sel = 0
+    a.ga.top = 0
+    a.ga.escape = 0
+}
+
+priv fn close_view(mut a: App) {
+    a.message = ""
+    a.mode = if a.ga.back && a.current >= 0 { "term" } else { "home" }
+}
+
+priv fn refresh_git(mut a: App) needs { Native } {
+    let project = a.projects[a.selected].clone()
+    a.ga.error = ""
+    a.ga.status = GitStatus {}
+    let top = git(project,["rev-parse","--show-toplevel"],5000)
+    if top.code != 0 {
+        a.ga.error = git_error(top)
+        return
+    }
+    a.ga.dir = top.text.trim().clone()
+    let result = git(a.ga.dir,["status","--porcelain=v2","--branch","-z","--untracked-files=all","--ignore-submodules=all"],10000)
+    if result.code == -3 { a.ga.error = "Too many changes to display" }
+    else if result.code != 0 { a.ga.error = git_error(result) }
+    else { a.ga.status = parse_status(result.text) }
+    if a.ga.sel >= a.ga.status.files.len() { a.ga.sel = 0 }
+}
+
+priv fn show_git(mut a: App) needs { Native } {
+    open_view(mut a,"git")
+    refresh_git(mut a)
+}
+
+priv fn add_rows(mut rows: Vec<str>, result: GitResult) {
+    // diff --no-index exits with 1 when the files differ.
+    if result.code != 0 && result.code != 1 && result.code != -3 {
+        rows.push(git_error(result))
+        return
+    }
+    for line in result.text.lines() { rows.push(line.clone()) }
+    if result.code == -3 { rows.push("[diff truncated at 1 MiB]") }
+}
+
+priv fn load_diff(mut a: App) needs { Native } {
+    a.ga.rows = []
+    a.ga.top = 0
+    a.ga.side = 0
+    if a.ga.sel >= a.ga.status.files.len() { return }
+    let file = a.ga.status.files[a.ga.sel].clone()
+    let rows: Vec<str> = []
+    if file.code == "??" {
+        add_rows(mut rows,git(a.ga.dir,["diff","--no-ext-diff","--no-textconv","--no-index","--","/dev/null",file.path.clone()],10000))
+    } else {
+        // "All" compares with HEAD. An unborn branch has only the two halves.
+        let sides: Vec<str> = if a.ga.which == 1 { ["--cached"] } else if a.ga.which == 2 { [""] }
+            else if a.ga.status.unborn { ["--cached",""] } else { ["HEAD"] }
+        for side in sides {
+            let args: Vec<str> = ["diff","--no-ext-diff","--no-textconv","--ignore-submodules=all","-M"]
+            if !side.is_empty() { args.push(side.clone()) }
+            args.push("--")
+            if !file.old.is_empty() { args.push(file.old.clone()) }
+            args.push(file.path.clone())
+            add_rows(mut rows,git(a.ga.dir,args,10000))
+        }
+    }
+    if rows.is_empty() { rows.push("No differences in this comparison. Press t to switch.") }
+    a.ga.rows = move rows
+}
+
+priv fn list_worktrees(mut a: App) needs { Native } {
+    a.ga.error = ""
+    a.ga.trees = []
+    let result = git(a.projects[a.selected],["worktree","list","--porcelain","-z"],5000)
+    if result.code != 0 { a.ga.error = git_error(result) }
+    else { a.ga.trees = parse_worktrees(result.text) }
+}
+
+// Registers the folder as a project and opens it, like the dashboard's o key.
+priv fn open_worktree(mut a: App, tree: Worktree, repo: str) needs { Native, std.os.Libc, std.sys.Fs } {
+    if !plain(tree.path) || Native.dir(std.bytes.of_str(tree.path),0) == 0 || tree.note == "bare" {
+        a.message = "Worktree folder is unavailable"
+        return
+    }
+    let known = a.projects.contains(tree.path)
+    a.mode = "Folder"
+    a.line = tree.path.clone()
+    submit(mut a)
+    a.line = ""
+    if known || a.projects[a.selected] != tree.path { return }
+    let branch = if tree.branch.is_empty() { short(tree.path) } else { tree.branch.clone() }
+    let name = "$repo@$branch"
+    if !a.labels.contains(name) { let _ = label(mut a,a.selected,name) }
+}
+
+priv fn create_worktree(mut a: App, branch: str) needs { Native, std.os.Libc, std.sys.Fs } {
+    if !safe_branch(branch) {
+        a.message = "Branch: letters, numbers, dot, dash, underscore and slash"
+        return
+    }
+    list_worktrees(mut a)
+    if a.ga.trees.is_empty() {
+        a.message = a.ga.error.clone()
+        return
+    }
+    let main = a.ga.trees[0].path.clone()
+    let project = a.projects[a.selected].clone()
+    if git(project,["check-ref-format","--branch",branch.clone()],2000).code != 0 {
+        a.message = "Invalid branch name"
+        return
+    }
+    let repo = short(main)
+    let parent = "${a.root}/$repo-worktrees"
+    let path = "$parent/${branch.replace("/","-")}"
+    if !plain(path) || Native.dir(std.bytes.of_str(path),0) != 0 {
+        a.message = "Folder already exists: $path"
+        return
+    }
+    if (try std.os.mkdir_all(parent)) is .Err(_) {
+        a.message = "Cannot create $parent"
+        return
+    }
+    // No --force: git refuses a branch that is checked out elsewhere.
+    let exists = git(project,["rev-parse","--verify","--quiet","refs/heads/$branch"],2000).code == 0
+    let args: Vec<str> = if exists { ["worktree","add","--",path.clone(),branch.clone()] }
+        else { ["worktree","add","-b",branch.clone(),"--",path.clone(),"HEAD"] }
+    let result = git(project,args,60000)
+    if result.code != 0 {
+        a.message = git_error(result)
+        return
+    }
+    open_worktree(mut a,Worktree { path, branch: branch.clone() },repo)
+}
+
+priv fn worktree_command(mut a: App, words: Vec<str>) needs { Native, std.os.Libc, std.sys.Fs } {
+    if words.len() == 1 || words.len() == 2 && words[1] == "list" {
+        open_view(mut a,"trees")
+        list_worktrees(mut a)
+    } else if words.len() == 3 && (words[1] == "new" || words[1] == "create") {
+        create_worktree(mut a,words[2])
+    } else if words.len() == 3 && words[1] == "open" {
+        list_worktrees(mut a)
+        let trees = a.ga.trees.clone()
+        for tree in trees {
+            if tree.branch == words[2] || tree.path == words[2] {
+                open_worktree(mut a,tree,short(trees[0].path))
+                return
+            }
+        }
+        a.message = "Unknown worktree"
+    } else { a.message = "Use wt list, wt new BRANCH or wt open BRANCH" }
+}
+
+// Dashboard line for the selected project. Cached while the list scrolls.
+priv fn git_summary(mut a: App, scrolling: bool) -> str needs { Native } {
+    if scrolling && a.ga.summary_id == a.selected { return a.ga.summary.clone() }
+    a.ga.summary_id = a.selected
+    a.ga.summary = ""
+    let path = a.projects[a.selected].clone()
+    if !a.ga.summaries || Native.dir(std.bytes.of_str(path),0) == 0 { return "" }
+    let result = git(path,["status","--porcelain=v2","--branch","-z","--untracked-files=normal","--ignore-submodules=all"],500)
+    if result.code == 0 {
+        let s = parse_status(result.text)
+        let changes = if s.files.is_empty() { "clean" } else { "${s.files.len()} changed" }
+        let ab = if s.has_ab { " ↑${s.ahead} ↓${s.behind}" } else { "" }
+        a.ga.summary = "Git  ${s.branch}$ab · $changes"
+    } else if result.code == -2 || result.code == -3 { a.ga.summary = "Git  large status, press v" }
+    a.ga.summary.clone()
+}
+
+// Agent state: 1 running, 2 waiting, 3 exited with the terminal still open.
+priv fn agent_status(id: i32) -> str needs { Native } {
+    let note = std.Vec.filled(160u64, 0u8)
+    let quiet: i32 = 0
+    let state = Native.ga_state(id,mut note,mut quiet)
+    if state == 2 {
+        let n: u64 = 0
+        while n < note.len() && note[n] != 0 { n += 1 }
+        let text = std.text.from_utf8_lossy(note.view_of()[0..n])
+        return if text.is_empty() { "waiting for you" } else { "waiting: $text" }
+    }
+    if state == 3 { return "completed, terminal still open" }
+    if state != 1 { return "" }
+    if quiet >= 10 { "running, no output for ${quiet}s" } else { "running" }
+}
+
+priv fn tab_status(t: Tab) -> str needs { Native } {
+    let found = ""
+    for item in t.tree {
+        if item < 0 { continue }
+        let status = agent_status(item)
+        if status.starts_with("waiting") { return status }
+        if found.is_empty() { found = status }
+    }
+    found
+}
+
+priv fn has_leaf(t: Tab, id: i32) -> bool {
+    t.id == id || t.tree.contains(id)
+}
+
+priv fn describe(a: App, id: i32) -> str {
+    for t in a.tabs {
+        if has_leaf(t,id) { return "${t.title} in ${a.labels[t.project]}" }
+    }
+    "agent"
+}
+
+priv fn announce(mut a: App, text: str) needs { Native, std.sys.Fs } {
+    let safe = clean(text,200,0)
+    a.ga.notice = safe.clone()
+    let config = std.sys.Fs.read_text("${a.home}/.config/bloodmux/config") ?? ""
+    // The outer terminal turns BEL or OSC 9 into its own notification.
+    if setting(config,"notify","true") == "true" {
+        Native.output(std.bytes.of_str("\x07\x1b]9;Bloodmux: $safe\x07"))
+    }
+    if setting(config,"desktop_notify","false") == "true" { Native.ga_desktop(std.bytes.of_str(safe)) }
+}
+
+// Handles event 257: announce panes that newly need attention.
+priv fn agent_events(mut a: App) needs { Native, std.sys.Fs } {
+    loop {
+        let note = std.Vec.filled(160u64, 0u8)
+        let id = Native.ga_next(mut note)
+        if id < 0 { break }
+        let status = agent_status(id)
+        announce(mut a,"${describe(a,id)} $status")
+    }
+}
+
+// Runs before a closed pane leaves its tab, while its title is still known.
+priv fn agent_closed(mut a: App, id: i32) needs { Native, std.sys.Fs } {
+    let code: i32 = 0
+    if Native.ga_closed(id,mut code) == 0 { return }
+    let outcome = if code == 0 { "completed" }
+        else if code < 0 { "closed, exit status unknown" }
+        else if code >= 256 { "killed by signal ${code - 256}" }
+        else { "failed with exit code $code" }
+    let text = "${describe(a,id)} $outcome"
+    a.ga.history.push(clean(text,200,0))
+    if a.ga.history.len() > 50 {
+        let keep: Vec<str> = []
+        for i in 1..a.ga.history.len() { keep.push(a.ga.history[i].clone()) }
+        a.ga.history = move keep
+    }
+    announce(mut a,text)
+}
+
+priv fn agent_rows(mut a: App) needs { Native } {
+    a.ga.agents = []
+    let rows: Vec<str> = []
+    for t in a.tabs {
+        for item in t.tree {
+            if item < 0 { continue }
+            let status = agent_status(item)
+            if status.is_empty() { continue }
+            a.ga.agents.push(item)
+            rows.push("${a.labels[t.project]} · ${t.title} · $status")
+        }
+    }
+    let i = a.ga.history.len()
+    while i > 0 {
+        i -= 1
+        rows.push("done  ${a.ga.history[i]}")
+    }
+    a.ga.rows = move rows
+}
+
+priv fn jump_to_agent(mut a: App) {
+    if a.ga.sel >= a.ga.agents.len() { return }
+    let id = a.ga.agents[a.ga.sel]
+    for i in 0..a.tabs.len() {
+        if !has_leaf(a.tabs[i],id) { continue }
+        a.selected = a.tabs[i].project
+        a.tabs[i].id = id
+        a.current = id
+        a.mode = "term"
+        return
+    }
+}
+
+priv fn view_count(a: App) -> u64 {
+    if a.mode == "git" { a.ga.status.files.len() }
+    else if a.mode == "trees" { a.ga.trees.len() }
+    else if a.mode == "agents" { a.ga.rows.len() }
+    else { a.ga.rows.len() }
+}
+
+priv fn diff_color(line: str) -> str {
+    if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") { "\x1b[1m" }
+    else if line.starts_with("+") { "\x1b[38;5;114m" }
+    else if line.starts_with("-") { "\x1b[38;5;210m" }
+    else if line.starts_with("@@") { "\x1b[38;5;111m" }
+    else { "" }
+}
+
+// Full screen views. Autowrap stays off so wide text cannot scroll the screen.
+priv fn view_render(mut a: App) needs { Native } {
+    let size = Native.size()
+    let h = size / 65536
+    let w = size % 65536
+    Native.output(std.bytes.of_str("\x1b[?2026h"))
+    let _ = Native.focus(-1,[])
+    if w < 40 || h < 12 {
+        Native.output(std.bytes.of_str("Resize to 40 x 12\x1b[?2026l"))
+        return
+    }
+    if a.mode == "agents" { agent_rows(mut a) }
+    let count = view_count(a)
+    let room = h - 5
+    let project = a.labels[a.selected].clone()
+    let title = ""
+    let subtitle = ""
+    let help = "↑↓ select  Enter open  r refresh  q back"
+    if a.mode == "git" {
+        title = "Git · $project"
+        subtitle = if a.ga.error.is_empty() { "${a.ga.status.branch} → ${tracking(a.ga.status)} · ${a.ga.status.files.len()} changed" } else { a.ga.error.clone() }
+        help = "↑↓ select  Enter diff  r refresh  w worktrees  q back"
+    } else if a.mode == "diff" {
+        let which = if a.ga.which == 1 { "staged" } else if a.ga.which == 2 { "unstaged" } else { "all changes" }
+        let file = a.ga.status.files[a.ga.sel].path.clone()
+        title = "Diff · $file"
+        subtitle = if a.ga.status.files[a.ga.sel].code == "??" { "untracked file" } else { "$which · line ${a.ga.top + 1}/$count" }
+        help = "↑↓←→ scroll  space/b page  n/p hunk  ]/[ file  t staged/unstaged  q back"
+    } else if a.mode == "trees" {
+        title = "Worktrees · $project"
+        subtitle = a.ga.error.clone()
+        help = "↑↓ select  Enter open  c create  r refresh  q back"
+    } else {
+        title = "Agents"
+        subtitle = "waiting means the agent signalled it. Quiet agents show as running."
+    }
+    let screen = "\x1b[?7l\x1b[1;1H\x1b[1;97m${clean(title,w-1,0)}\x1b[0m\x1b[2;1H\x1b[38;5;245m${clean(subtitle,w-1,0)}\x1b[0m"
+    if a.mode != "diff" {
+        if a.ga.sel >= count { a.ga.sel = if count > 0 { count - 1 } else { 0 } }
+        a.ga.top = viewport(a.ga.top,a.ga.sel,room,count)
+    }
+    for row in 0..room {
+        let i = a.ga.top + row
+        if i >= count { break }
+        screen.push("\x1b[${row + 4};1H")
+        if a.mode == "diff" {
+            screen.push("${diff_color(a.ga.rows[i])}${clean(a.ga.rows[i],w,a.ga.side)}\x1b[0m")
+            continue
+        }
+        let text = if a.mode == "git" {
+            let f = a.ga.status.files[i].clone()
+            let from = if f.old.is_empty() { "" } else { "${f.old} → " }
+            "${f.code.replace("."," ")}  $from${f.path}"
+        } else if a.mode == "trees" {
+            let t = a.ga.trees[i].clone()
+            let note = if t.note.is_empty() { "" } else { " (${t.note})" }
+            "${t.branch}$note  ${t.path}"
+        } else { a.ga.rows[i].clone() }
+        let color = if i == a.ga.sel { "\x1b[48;5;111;38;5;232m" } else { "" }
+        screen.push("$color${clean(text,w-1,0)}\x1b[0m")
+    }
+    if count == 0 && a.ga.error.is_empty() {
+        let empty = if a.mode == "git" { "Working tree clean" } else if a.mode == "agents" { "No agents yet. Open a project and run :agent." } else { "" }
+        screen.push("\x1b[4;1H${clean(empty,w-1,0)}")
+    }
+    screen.push("\x1b[${h-1};1H\x1b[38;5;111m${clean(a.message,w-1,0)}\x1b[${h};1H\x1b[38;5;245m${clean(help,w-1,0)}\x1b[0m\x1b[?7h\x1b[?2026l")
+    Native.output(std.bytes.of_str(screen))
+}
+
+// Decodes one byte into a key. Arrows, paging and the wheel map onto letters.
+priv fn view_decode(mut a: App, k: i32) -> i32 needs { Native } {
+    if a.ga.escape == 0 {
+        if k != 27 { return k }
+        if Native.pending() == 0 { return 113 }
+        a.ga.escape = 1
+        return 0
+    }
+    if a.ga.escape == 1 {
+        a.ga.escape = if k == 91 || k == 79 { 2 } else { 0 }
+        a.ga.number = 0
+        return 0
+    }
+    if a.ga.escape == 2 && k == 60 {
+        a.ga.escape = 3
+        return 0
+    }
+    if k >= 48 && k <= 57 {
+        if a.ga.escape != 4 && a.ga.number < 1000 { a.ga.number = a.ga.number * 10 + k - 48 }
+        return 0
+    }
+    // Mouse reports: ESC [ < button ; column ; row M
+    if k == 59 {
+        a.ga.escape = 4
+        return 0
+    }
+    let mouse = a.ga.escape >= 3
+    a.ga.escape = 0
+    if mouse {
+        return if k == 77 && a.ga.number == 64 { 107 } else if k == 77 && a.ga.number == 65 { 106 } else { 0 }
+    }
+    if k == 65 { 107 } else if k == 66 { 106 } else if k == 67 { 108 } else if k == 68 { 104 }
+    else if k == 126 && a.ga.number == 5 { 98 } else if k == 126 && a.ga.number == 6 { 32 }
+    else { 0 }
+}
+
+priv fn hunk(a: App, forward: bool) -> u64 {
+    let i = a.ga.top
+    loop {
+        if forward {
+            if i + 1 >= a.ga.rows.len() { return a.ga.top }
+            i += 1
+        } else {
+            if i == 0 { return a.ga.top }
+            i -= 1
+        }
+        if a.ga.rows[i].starts_with("@@") { return i }
+    }
+}
+
+priv fn diff_key(mut a: App, key: i32) needs { Native } {
+    let page = Native.size() / 65536 - 5
+    let last = if a.ga.rows.is_empty() { 0 } else { a.ga.rows.len() - 1 }
+    if key == 106 && a.ga.top < last { a.ga.top += 1 }
+    else if key == 107 && a.ga.top > 0 { a.ga.top -= 1 }
+    else if key == 32 || key == 100 { a.ga.top = if a.ga.top + page < last { a.ga.top + page } else { last } }
+    else if key == 98 || key == 117 { a.ga.top = if a.ga.top > page { a.ga.top - page } else { 0 } }
+    else if key == 103 { a.ga.top = 0 }
+    else if key == 71 { a.ga.top = if last + 1 > page { last + 1 - page } else { 0 } }
+    else if key == 108 { a.ga.side += 8 }
+    else if key == 104 && a.ga.side >= 8 { a.ga.side -= 8 }
+    else if key == 110 || key == 112 { a.ga.top = hunk(a,key == 110) }
+    else if key == 116 {
+        a.ga.which = (a.ga.which + 1) % 3
+        load_diff(mut a)
+    } else if key == 93 && a.ga.sel + 1 < a.ga.status.files.len() {
+        a.ga.sel += 1
+        load_diff(mut a)
+    } else if key == 91 && a.ga.sel > 0 {
+        a.ga.sel -= 1
+        load_diff(mut a)
+    }
+}
+
+priv fn view_key(mut a: App, k: i32) needs { Native, std.os.Libc, std.sys.Fs } {
+    let key = view_decode(mut a,k)
+    if key == 0 { return }
+    a.message = ""
+    if key == 113 || key == 3 || key == 127 {
+        if a.mode == "diff" {
+            a.mode = "git"
+            a.ga.top = 0
+        } else { close_view(mut a) }
+        return
+    }
+    if a.mode == "diff" {
+        diff_key(mut a,key)
+        return
+    }
+    let count = view_count(a)
+    if key == 106 && a.ga.sel + 1 < count { a.ga.sel += 1 }
+    else if key == 107 && a.ga.sel > 0 { a.ga.sel -= 1 }
+    else if a.mode == "git" {
+        if key == 114 { refresh_git(mut a) }
+        else if key == 119 && a.ga.error.is_empty() {
+            open_view(mut a,"trees")
+            list_worktrees(mut a)
+        } else if key == 13 && count > 0 {
+            a.mode = "diff"
+            a.ga.which = 0
+            load_diff(mut a)
+        }
+    } else if a.mode == "trees" {
+        if key == 114 { list_worktrees(mut a) }
+        else if key == 99 {
+            a.mode = "Branch"
+            a.line = ""
+        } else if key == 13 && count > 0 {
+            let tree = a.ga.trees[a.ga.sel].clone()
+            open_worktree(mut a,tree,short(a.ga.trees[0].path))
+        }
+    } else if key == 13 { jump_to_agent(mut a) }
+}
+
+test "porcelain status keeps paths, renames and tracking" {
+    let text = "# branch.oid abc\x00# branch.head main\x00# branch.upstream origin/main\x00# branch.ab +2 -1\x001 .M N... 100644 100644 100644 aa bb a file.txt\x002 R. N... 100644 100644 100644 aa bb R100 new\x00old\x00? extra\x00"
+    let s = parse_status(text)
+    assert s.branch == "main" && s.ahead == 2 && s.behind == 1 && !s.unborn
+    assert s.files.len() == 3
+    assert s.files[0].path == "a file.txt" && s.files[0].code == ".M"
+    assert s.files[1].path == "new" && s.files[1].old == "old"
+    assert s.files[2].code == "??"
+    assert tracking(s) == "origin/main  ↑2 ↓1"
+    assert tracking(parse_status("# branch.head main\x00")) == "no upstream"
+}
+
+test "worktree list and branch names" {
+    let trees = parse_worktrees("worktree /r\x00HEAD a\x00branch refs/heads/main\x00\x00worktree /w\x00HEAD b\x00detached\x00prunable gone\x00\x00")
+    assert trees.len() == 2 && trees[0].branch == "main" && trees[1].note == "missing"
+    assert safe_branch("feat/agent-1")
+    assert !safe_branch("-force")
+    assert !safe_branch("../up")
+    assert !safe_branch("a b")
+    assert !safe_branch("")
+}

@@ -5,6 +5,6 @@ Package {
  caps: [.Env, .Fs, .Stdio, .Process]
  ffi: Ffi {
    symbols: ["bm_*"]
-   linux: Link { c_sources: ["native.c"], libs: ["vterm", "util"] }
+   linux: Link { c_sources: ["native.c", "git_agents.c"], libs: ["vterm", "util"] }
  }
 }

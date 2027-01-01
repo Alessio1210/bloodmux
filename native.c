@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "git_agents.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -23,6 +24,7 @@ typedef struct {
   int top, bottom, cursor, shape, paste;
   int visible, x, y;
   struct winsize area;
+  GaAgent agent;
 } Pane;
 static Pane *panes;
 static struct pollfd *fds;
@@ -153,7 +155,8 @@ int bm_start(const char *path, size_t n) {
   }
   close(pair[0]);
   setsid();
-  signal(SIGCHLD, SIG_IGN);
+  // The event loop reaps children so that it can report agent exit codes.
+  signal(SIGCHLD, SIG_DFL);
   if (attach(pair[1]))
     _exit(1);
   return 1;
@@ -401,8 +404,19 @@ static int property(VTermProp prop, VTermValue *value, void *user) {
   return 1;
 }
 
-static const VTermScreenCallbacks callbacks = {.damage = damage,
-                                               .settermprop = property};
+static int bell(void *user) {
+  ga_bell(&((Pane *)user)->agent);
+  return 1;
+}
+
+static const VTermScreenCallbacks callbacks = {
+    .damage = damage, .settermprop = property, .bell = bell};
+
+// libvterm borrows the address of each callback context.
+static void hook(Pane *a) {
+  vterm_screen_set_callbacks(a->screen, &callbacks, a);
+  ga_hook(a->screen, &a->agent);
+}
 
 int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
              const char *arg, size_t alen) {
@@ -422,10 +436,9 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
       return -1;
     panes = grown;
     memset(panes + capacity, 0, (next - capacity) * sizeof *panes);
-    // libvterm borrows the address of each callback context.
     for (int j = 0; j < capacity; j++)
       if (panes[j].vt)
-        vterm_screen_set_callbacks(panes[j].screen, &callbacks, &panes[j]);
+        hook(&panes[j]);
     capacity = next;
   }
   Pane *a = &panes[i];
@@ -443,6 +456,10 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
       _exit(1);
     }
     char *exe = strndup(cmd, len);
+    // Agent hooks can write status escape sequences to their own terminal.
+    char *tty = ttyname(0);
+    if (tty)
+      setenv("BLOODMUX_TTY", tty, 1);
     setenv("TERM", "xterm-256color", 1);
     if (!strcmp(exe, "@private"))
       execl("/bin/sh", "sh", "-c",
@@ -457,10 +474,11 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
     sleep(2);
     _exit(127);
   }
+  a->agent.pid = pid;
   a->vt = vterm_new(w.ws_row, w.ws_col);
   vterm_set_utf8(a->vt, 1);
   a->screen = vterm_obtain_screen(a->vt);
-  vterm_screen_set_callbacks(a->screen, &callbacks, a);
+  hook(a);
   vterm_screen_set_damage_merge(a->screen, VTERM_DAMAGE_SCREEN);
   vterm_screen_enable_altscreen(a->screen, 1);
   vterm_screen_reset(a->screen, 1);
@@ -490,10 +508,59 @@ void bm_kill_tab(int id) {
   release_pane(id);
 }
 
-void bm_input(int id, const char *s, size_t n) {
-  if (id >= 0 && id < capacity && panes[id].vt)
+static int live(int id) { return id >= 0 && id < capacity && panes[id].vt; }
+static void write_pane(int id, const char *s, size_t n) {
+  if (live(id))
     sendall(panes[id].fd, s, n);
 }
+// Keyboard input, as opposed to terminal replies, answers a waiting agent.
+void bm_input(int id, const char *s, size_t n) {
+  if (live(id))
+    ga_input(&panes[id].agent);
+  write_pane(id, s, n);
+}
+
+// Last pane closed by its program, kept for the completion notice.
+static struct {
+  int id, code;
+} closed = {.id = -1};
+static void reap(void) {
+  int status;
+  pid_t pid;
+  while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+    for (int i = 0; i < capacity; i++)
+      if (panes[i].vt && panes[i].agent.pid == pid)
+        ga_exit_status(&panes[i].agent, status);
+}
+void bm_ga_track(int id) {
+  if (live(id))
+    panes[id].agent.tracked = 1;
+}
+int bm_ga_state(int id, char *note, size_t n, int32_t *quiet) {
+  *quiet = 0;
+  return live(id) ? ga_state(&panes[id].agent, note, n, quiet) : 0;
+}
+// Returns each pane that newly needs attention once, then -1.
+int bm_ga_next(char *note, size_t n) {
+  for (int i = 0; i < capacity; i++)
+    if (panes[i].vt && panes[i].agent.announce) {
+      int quiet;
+      panes[i].agent.announce = 0;
+      ga_state(&panes[i].agent, note, n, &quiet);
+      return i;
+    }
+  return -1;
+}
+int bm_ga_closed(int id, int32_t *code) {
+  if (id != closed.id)
+    return 0;
+  *code = closed.code;
+  closed.id = -1;
+  return 1;
+}
+// Lets views tell a lone Esc key from the start of an arrow key sequence.
+static size_t queued;
+int bm_pending(void) { return queued != 0; }
 static void color(VTermScreen *s, VTermColor c, int bg) {
   if (bg ? VTERM_COLOR_IS_DEFAULT_BG(&c) : VTERM_COLOR_IS_DEFAULT_FG(&c))
     return;
@@ -588,9 +655,15 @@ int bm_event(int pass) {
   for (;;) {
     if (client < 0)
       off = end = 0;
+    reap();
+    // Code 257 means that an agent's status changed.
+    if (ga_take_change())
+      return 257;
     if (off < end) {
-      if (pass < 0 || pending[off] == pass)
+      if (pass < 0 || pending[off] == pass) {
+        queued = end - off - 1;
         return pending[off++];
+      }
       size_t from = off;
       while (off < end && pending[off] != pass)
         off++;
@@ -634,14 +707,20 @@ int bm_event(int pass) {
         if (n < 0 && errno == EINTR)
           continue;
         if (n <= 0) {
+          if (a->agent.tracked) {
+            ga_wait(&a->agent);
+            closed.id = i;
+            closed.code = a->agent.exited ? a->agent.code : -1;
+          }
           release_pane(i);
           return 300 + i;
         }
+        ga_output(&a->agent);
         vterm_input_write(a->vt, buf, n);
         vterm_screen_flush_damage(a->screen);
         size_t k;
         while ((k = vterm_output_read(a->vt, buf, sizeof buf)))
-          bm_input(i, buf, k);
+          write_pane(i, buf, k);
         // Query libvterm's paste mode after draining terminal replies.
         vterm_keyboard_start_paste(a->vt);
         int paste = vterm_output_read(a->vt, buf, sizeof buf) != 0;
