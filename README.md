@@ -61,24 +61,42 @@ active tab. Press **Ctrl+b**, release, then press a key.
 | `c` | Open another shell |
 | `+` | Split vertically, with a new shell on the right |
 | `-` | Split horizontally, with a new shell below |
-| `o` | Switch focus between panes |
+| Arrow keys | Focus the neighboring pane in that direction |
+| `o` | Cycle through panes in layout order |
+| `m` | Move the focused pane, keeping its program running |
 | `k` | Kill the focused pane immediately. Unsaved work can be lost |
 | `1`–`9` | Select a tab by its current number |
 | `n` / `p` | Select the next or previous tab |
-| `w` | Return to the dashboard |
+| `h` or `w` | Go home without closing any tabs or panes |
 | **Ctrl+b** | Send the literal leader to the program |
 
 **Esc** cancels an edit. Moving a tab shifts the intervening tabs and keeps
 your current program in focus. Names and order survive detaching and
 reattaching to the running server. The global config buffer has its own label.
 
-Each project tab supports two panes. The arrow beside its name points to
-the focused pane. The new shell starts in the project root. With two panes
-open, **Ctrl+b +** and **Ctrl+b -** change the layout in place. Exiting one
-pane expands the other to fill the tab.
+## Nested panes
 
-When the only pane is killed, focus moves right, then left if needed. Killing the last
-tab in a project returns to the dashboard. Exit normally to save work. **q** on the
+Press **Ctrl+b +** or **Ctrl+b -** to split the focused pane again. The new
+shell starts in the project root. Blue dividers mark focus. With three or
+more panes, the tab shows the focused pane number and total count.
+
+Press **Ctrl+b m**, type a destination, then press **Enter**. **Esc** cancels.
+
+| Input | Destination |
+| --- | --- |
+| `new` or empty | A new tab in the current project |
+| `2` | Right side of tab 2 |
+| `2 up` | Top of tab 2 |
+| `left`, `right`, `up`, `down` | That edge of the current tab |
+
+Moving the last pane out of a tab removes the empty tab. Closing a pane
+expands its sibling. When the layout cannot fit, Bloodmux shows the
+focused pane at full size and displays `zoom`. Use **Ctrl+b o** to cycle
+through hidden panes. Enlarge the terminal to restore the layout.
+
+When you type `exit` or close the last pane of a tab, Bloodmux selects
+the next tab in the same project, or the previous tab if you were at the
+right edge. Only closing the project's last tab returns you home. **q** on the
 dashboard stops an empty server or detaches when tabs remain.
 
 ## Loading an update
@@ -91,7 +109,10 @@ Detaching keeps the previous server and its key bindings running.
 ## Configuration and state
 
 Copy [config.example](config.example) to `~/.config/bloodmux/config` or
-edit the file created by `make install`. Changes apply on server restart.
+edit the file created by `make install`. Use `:config` to edit it in Neovim.
+Set `agent = claude`, save, and run `:agent` to launch Claude Code. Each
+launch reads `agent` and `codex_yolo` again. Other settings apply on server
+restart. Existing agent processes keep running.
 To remap splits, set `split_vertical = v`, `split_horizontal = s` and
 `switch_pane = f`, for example. Use three distinct printable ASCII keys.
 Existing leader shortcuts, spaces and `=` are reserved.
@@ -104,8 +125,8 @@ Use executable names or paths without arguments. The shell defaults to
 `$SHELL`, then Bash. Set `shell = zsh` or `shell = pwsh` if installed on
 Linux. Native Windows and ConPTY are unsupported.
 
-One server per home directory accepts one attached terminal. Up to 128
-tabs share the server. Programs keep running while detached, until they exit
+One server per home directory accepts one attached terminal. The pane list grows
+dynamically, subject to available memory, processes and file descriptors. Programs keep running while detached, until they exit
 or the server stops. A reboot ends live sessions. Project paths and Markdown
 files persist under `~/.local/share/bloodmux/`. Keep the project list in
 order because numbered note directories correspond to registration order.

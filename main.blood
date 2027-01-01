@@ -7,8 +7,8 @@ priv extern service Native {
     priv fn dir(path: [u8], create: i32) -> i32 = "bm_dir";
     priv fn trash(path: [u8], root: [u8]) -> i32 = "bm_trash";
     priv fn spawn(path: [u8], cmd: [u8], arg: [u8]) -> i32 = "bm_spawn";
-    priv fn expand(id: i32) = "bm_expand";
-    priv fn focus(id: i32, other: i32, layout: i32) = "bm_focus";
+    priv fn neighbor(direction: i32) -> i32 = "bm_neighbor";
+    priv fn focus(id: i32, tree: [i32]) -> i32 = "bm_focus";
     priv fn event(pass: i32) -> i32 = "bm_event";
     priv fn input(id: i32, data: [u8]) = "bm_input";
     priv fn kill_tab(id: i32) = "bm_kill_tab";
@@ -20,8 +20,7 @@ priv struct Tab {
     id: i32
     project: u64
     title: str
-    other: i32 = -1
-    layout: i32 = 0
+    tree: Vec<i32> = []
 }
 
 priv struct App {
@@ -30,8 +29,7 @@ priv struct App {
     root: str
     shell: str
     editor: str
-    agent: str
-    codex_yolo: bool
+    zoomed: bool = false
     leader: i32
     vertical: i32
     horizontal: i32
@@ -176,9 +174,18 @@ priv fn tab_bar(a: App) needs { Native } {
             let room = space / count
             for i in first..first+count {
                 let t = a.tabs[indices[i]]
-                let mark = match t.layout {
-                    1 => "◀ ", -1 => "▶ ", 2 => "▲ ", -2 => "▼ ", _ => ""
-                }
+                let mark = if t.tree.len() == 3 {
+                    if t.tree[0] == -1 { if t.tree[1] == t.id { "◀ " } else { "▶ " } }
+                    else { if t.tree[1] == t.id { "▲ " } else { "▼ " } }
+                } else if t.tree.len() > 3 {
+                    let pos: u64 = 0
+                    for item in t.tree {
+                        if item >= 0 { pos += 1 }
+                        if item == t.id { break }
+                    }
+                    "$pos/${(t.tree.len()+1)/2} "
+                } else { "" }
+                if t.id == a.current && a.zoomed { mark = "zoom $mark" }
                 let title = " ${i+1} $mark${t.title} "
                 if t.id == a.current { bar.push(active) }
                 bar.push(clip(title,room))
@@ -192,6 +199,10 @@ priv fn tab_bar(a: App) needs { Native } {
 
 priv fn edit_tab(mut a: App, k: i32) {
     if k == 27 || k == 3 {
+        a.edit = ""
+    } else if k == 13 && a.edit == "Move pane" {
+        let dest = a.line.trim().clone()
+        if !move_pane(mut a,dest) { return }
         a.edit = ""
     } else if k == 13 {
         let indices = slots(a)
@@ -229,17 +240,18 @@ priv fn draw(mut a: App) needs { Native } {
 
 priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
     if a.mode == "term" {
-        let other: i32 = -1
-        let layout: i32 = 0
-        for t in a.tabs {
-            if t.id == a.current { other = t.other
-                layout = t.layout
-                break }
+        if a.current == a.config_id { a.zoomed = Native.focus(a.current,[]) == 0 }
+        else {
+            for t in a.tabs {
+                if t.id == a.current {
+                    a.zoomed = Native.focus(a.current,t.tree) == 0
+                    break
+                }
+            }
         }
-        Native.focus(a.current,other,layout)
         tab_bar(a)
         return }
-    if !scrolling { Native.focus(-1,-1,0) }
+    if !scrolling { let _ = Native.focus(-1,[]) }
     let size = Native.size()
     let h = size / 65536
     let w = size % 65536
@@ -409,44 +421,92 @@ priv fn launch(mut a: App, title: str, cmd: str, arg: str) needs { Native } {
     let id = Native.spawn(std.bytes.of_str(path),std.bytes.of_str(cmd),std.bytes.of_str(arg))
     if id < 0 { a.message = "Cannot start tab"
         return }
-    a.tabs.push(Tab { id, project: a.selected, title: title.clone() })
+    a.tabs.push(Tab { id, tree: [id], project: a.selected, title: title.clone() })
     a.current = id
     a.mode = "term"
 }
 
 priv fn split_key(key: str) -> bool {
     if key.len() != 1 || key.byte(0) < 33 || key.byte(0) > 126 { return false }
-    !"123456789:.,cknpdw=".contains(key)
+    !"123456789:.,cknpdwmh=".contains(key)
 }
 
-// The focused PTY is always tab.id. Its sign in layout preserves pane order.
+// Prefix order: -1 splits columns, -2 splits rows, nonnegative IDs are PTYs.
+priv fn branch(tree: Vec<i32>, target: i32, id: i32, axis: i32, before: bool) -> Vec<i32> {
+    let result: Vec<i32> = []
+    for item in tree {
+        if item == target {
+            result.push(axis)
+            if before { result.push(id) }
+        }
+        result.push(item)
+        if item == target && !before { result.push(id) }
+    }
+    result
+}
+
+// Remove just the leaf and its parent. The sibling subtree fills their space.
+priv fn prune(mut tab: Tab, id: i32) {
+    let leaf: u64 = 0
+    for i in 0..tab.tree.len() {
+        if tab.tree[i] == id { leaf = i
+            break }
+    }
+    let parent = leaf
+    let completed: u64 = 0
+    while parent > 0 {
+        parent -= 1
+        if tab.tree[parent] >= 0 { completed += 1 }
+        else if completed < 2 { break }
+        else { completed -= 1 }
+    }
+    let keep: Vec<i32> = []
+    let neighbor: i32 = -1
+    for i in 0..tab.tree.len() {
+        if i == parent || i == leaf { continue }
+        let item = tab.tree[i]
+        if item >= 0 && (i < leaf || neighbor < 0) { neighbor = item }
+        keep.push(item)
+    }
+    if tab.id == id { tab.id = neighbor }
+    tab.tree = move keep
+}
+
+priv fn focus_pane(mut a: App, id: i32) {
+    for i in 0..a.tabs.len() {
+        if a.tabs[i].id == a.current && a.tabs[i].tree.contains(id) {
+            a.tabs[i].id = id
+            a.current = id
+            return
+        }
+    }
+}
+
 priv fn split(mut a: App, key: i32) needs { Native } {
     for i in 0..a.tabs.len() {
         if a.tabs[i].id != a.current { continue }
-        let other = a.tabs[i].other
         if key == a.switch_pane {
-            if other >= 0 {
-                a.tabs[i].other = a.current
-                a.tabs[i].id = other
-                a.tabs[i].layout = -a.tabs[i].layout
-                a.current = other
+            let first: i32 = -1
+            let seen = false
+            for item in a.tabs[i].tree {
+                if item < 0 { continue }
+                if first < 0 { first = item }
+                if seen { first = item
+                    break }
+                seen = item == a.current
             }
+            focus_pane(mut a,first)
             return
         }
-        let layout: i32 = if key == a.vertical { 1 } else { 2 }
-        if other >= 0 {
-            a.tabs[i].layout = if a.tabs[i].layout < 0 { -layout } else { layout }
-            return
-        }
+        let axis: i32 = if key == a.vertical { -1 } else { -2 }
         let id = Native.spawn(std.bytes.of_str(a.projects[a.selected]),std.bytes.of_str(a.shell),[])
         if id < 0 {
             a.message = "Cannot start split shell"
             a.mode = "home"
             return
         }
-        a.tabs[i].other = a.current
+        a.tabs[i].tree = branch(a.tabs[i].tree,a.current,id,axis,false)
         a.tabs[i].id = id
-        a.tabs[i].layout = -layout
         a.current = id
         return
     }
@@ -454,20 +514,67 @@ priv fn split(mut a: App, key: i32) needs { Native } {
 
 priv fn collapse(mut a: App, closed: i32) -> bool needs { Native } {
     for i in 0..a.tabs.len() {
-        let id = a.tabs[i].id
-        let other = a.tabs[i].other
-        if other < 0 || (id != closed && other != closed) { continue }
-        let remaining = if id == closed { other } else { id }
-        a.tabs[i].id = remaining
-        a.tabs[i].other = -1
-        a.tabs[i].layout = 0
-        Native.expand(remaining)
+        if a.tabs[i].tree.len() <= 1 || !a.tabs[i].tree.contains(closed) { continue }
+        prune(mut a.tabs[i],closed)
+        let remaining = a.tabs[i].id
         if a.config_return == closed { a.config_return = remaining }
-        if a.current == closed { a.current = remaining }
+        if a.current == closed {
+            a.current = remaining
+            a.edit = ""
+        }
         if a.current == remaining || a.mode != "term" { draw(mut a) }
         return true
     }
     false
+}
+
+priv fn move_pane(mut a: App, text: str) -> bool {
+    let indices = slots(a)
+    let id = a.current
+    let source = a.tabs.len()
+    for i in indices { if a.tabs[i].id == id { source = i } }
+    if source == a.tabs.len() { return false }
+    let multiple = a.tabs[source].tree.len() > 1
+    if text == "new" || text.is_empty() {
+        if !multiple { a.message = "Already alone. Choose a tab."
+            return false }
+        let title = a.tabs[source].title.clone()
+        prune(mut a.tabs[source],id)
+        a.tabs.push(Tab { id, title, project: a.selected, tree: [id] })
+        return true
+    }
+    let words = text.split(" ")
+    let number = std.num.parse_u64(words[0]) ?? 0
+    let direction = if number == 0 { text.clone() }
+        else if words.len() == 1 { "right" } else { words[1].clone() }
+    let before = direction == "left" || direction == "up"
+    let axis: i32 = match direction {
+        "left" | "right" => -1,
+        "up" | "down" => -2,
+        _ => 0
+    }
+    if axis == 0 || number > indices.len() || words.len() > 2 {
+        a.message = "Use new, 1–${indices.len()}, or left/right/up/down"
+        return false
+    }
+    let dest = if number == 0 { source } else { indices[number-1] }
+    if dest == source && !multiple {
+        a.message = "Choose another tab"
+        return false
+    }
+    if multiple { prune(mut a.tabs[source],id) }
+    let tree: Vec<i32> = [axis]
+    if before { tree.push(id) }
+    for item in a.tabs[dest].tree { tree.push(item) }
+    if !before { tree.push(id) }
+    a.tabs[dest].tree = move tree
+    a.tabs[dest].id = id
+    if !multiple {
+        let keep: Vec<Tab> = []
+        for i in 0..a.tabs.len() { if i != source { keep.push(a.tabs[i].clone()) } }
+        a.tabs = move keep
+    }
+    true
 }
 
 priv fn cycle(mut a: App, back: bool) needs { Native } {
@@ -521,7 +628,7 @@ priv fn edit_config(mut a: App) needs { Native, std.os.Libc } {
     a.mode = "term"
 }
 
-priv fn command(mut a: App, line: str) needs { Native, std.os.Libc } {
+priv fn command(mut a: App, line: str) needs { Native, std.os.Libc, std.sys.Fs } {
     let words = line.split(" ")
     let cmd = words[0].clone()
     a.mode = "home"
@@ -545,8 +652,10 @@ priv fn command(mut a: App, line: str) needs { Native, std.os.Libc } {
     else if cmd == "next" || cmd == "prev" { cycle(mut a,cmd == "prev") }
     else if cmd == "tab" || cmd == "newtab" { let shell = a.shell.clone()
         launch(mut a,short(shell),shell,"") }
-    else if cmd == "agent" { let agent = a.agent.clone()
-        let arg = if a.codex_yolo && short(agent) == "codex" { "--yolo" } else { "" }
+    else if cmd == "agent" {
+        let config = std.sys.Fs.read_text("${a.home}/.config/bloodmux/config") ?? ""
+        let agent = setting(config,"agent","codex")
+        let arg = if setting(config,"codex_yolo","false") == "true" && short(agent) == "codex" { "--yolo" } else { "" }
         launch(mut a,short(agent),agent,arg) }
     else if cmd == "nvim" { let editor = a.editor.clone()
         launch(mut a,short(editor),editor,".") }
@@ -650,8 +759,7 @@ pub fn main() -> u8 {
         }
         let a = App { home: home.clone(), state: state.clone(), root: root.clone(),
             shell: setting(config,"shell",std.os.env("SHELL") ?? "/bin/bash"),
-            editor: setting(config,"editor","nvim"), agent: setting(config,"agent","codex"),
-            codex_yolo: setting(config,"codex_yolo","false") == "true",
+            editor: setting(config,"editor","nvim"),
             vertical: vertical.byte(0).to_i32(), horizontal: horizontal.byte(0).to_i32(),
             switch_pane: switch_pane.byte(0).to_i32(),
             leader: leader.byte(0).to_i32() & 31, projects: [""], labels: ["+ New Project"], tabs: [] }
@@ -678,14 +786,17 @@ pub fn main() -> u8 {
         let candidates: Vec<str> = []
         let index: u64 = 0
         let pending_delete = false
+        let arrow: i32 = 0
         let prefix = false
         let escape: i32 = 0
         let mouse_button: i32 = 0
         loop {
             let k = Native.event(if a.mode == "term" && !prefix && a.edit.is_empty() { a.leader } else { -1 })
             if k < 256 && !a.edit.is_empty() {
+                let moving = a.edit == "Move pane"
                 edit_tab(mut a,k)
-                tab_bar(a)
+                if moving && a.edit.is_empty() { draw(mut a) }
+                else { tab_bar(a) }
                 continue
             }
             if k < 256 && (a.mode == ":" || a.mode == "Folder") {
@@ -708,6 +819,20 @@ pub fn main() -> u8 {
                 candidates.clear()
                 index = 0
                 a.message = ""
+            }
+            if k < 256 && prefix && a.mode == "term" && (arrow != 0 || k == 27) {
+                if k == 27 { arrow = 1
+                    continue }
+                if arrow == 1 && (k == 91 || k == 79) { arrow = 2
+                    continue }
+                if arrow == 2 && k >= 65 && k <= 68 && a.current != a.config_id {
+                    let next = Native.neighbor(k)
+                    if next != a.current { focus_pane(mut a,next)
+                        draw(mut a) }
+                }
+                arrow = 0
+                prefix = false
+                continue
             }
             let kill_tab = k == 107 && prefix && a.mode == "term"
             if k >= 300 || kill_tab {
@@ -746,16 +871,16 @@ pub fn main() -> u8 {
                     keep.push(t.clone())
                 }
                 a.tabs = move keep
-                if kill_tab && neighbor >= 0 {
-                    a.current = neighbor
-                    draw(mut a)
-                    continue
-                }
                 if a.current == closed {
                     a.edit = ""
                     prefix = false
-                    a.current = -1
-                    if a.mode == "term" { a.mode = "home" }
+                    arrow = 0
+                    a.current = neighbor
+                    if a.mode == "term" {
+                        if neighbor < 0 { a.mode = "home" }
+                        draw(mut a)
+                        continue
+                    }
                 }
                 if a.mode == "term" { tab_bar(a)
                     continue }
@@ -771,6 +896,13 @@ pub fn main() -> u8 {
                 if a.selected > 0 && a.current != a.config_id && (k == a.vertical || k == a.horizontal || k == a.switch_pane) {
                     split(mut a,k)
                     draw(mut a)
+                    continue
+                }
+                if k == 109 && a.current != a.config_id {
+                    a.edit = "Move pane"
+                    a.line = ""
+                    a.message = "new | tab # [side] | left/right/up/down"
+                    tab_bar(a)
                     continue
                 }
                 if (k == 46 || k == 44) && a.current != a.config_id {
@@ -797,7 +929,7 @@ pub fn main() -> u8 {
                     110 => cycle(mut a,false),
                     112 => cycle(mut a,true),
                     100 => command(mut a,"detach"),
-                    119 => command(mut a,"opws"),
+                    104 | 119 => command(mut a,"opws"),
                     _ => { Native.input(a.current,[k.to_u8()])
                         continue }
                 }
@@ -928,4 +1060,15 @@ test "moving a tab preserves other projects and intervening order" {
     assert tabs[0].id == 5 && tabs[1].id == 2 && tabs[2].id == 8 && tabs[3].id == 4
     move_tab(mut tabs,indices,0,2)
     assert tabs[0].id == 8 && tabs[1].id == 2 && tabs[2].id == 4 && tabs[3].id == 5
+}
+
+test "pruning a nested layout promotes the sibling subtree" {
+    let tab = Tab { id: 4, title: "work", project: 1, tree: [-1,-2,1,2,-1,3,4] }
+    prune(mut tab,2)
+    assert tab.tree == [-1,1,-1,3,4]
+    assert tab.id == 4
+    prune(mut tab,1)
+    assert tab.tree == [-1,3,4]
+    prune(mut tab,4)
+    assert tab.tree == [3] && tab.id == 3
 }

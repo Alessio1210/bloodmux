@@ -1,10 +1,11 @@
-# Bloodmux reads this file when the session server starts.
+# Settings load at server startup except agent and codex_yolo.
 # Leader is Ctrl plus one lowercase letter.
 leader = b
 root = ~/projects
 # Leave shell unset to use $SHELL. Examples include /bin/bash, zsh and pwsh.
 # shell = /bin/bash
 editor = nvim
+# :agent reads this on each launch. Use claude for Claude Code.
 agent = codex
 # true starts Codex without approval prompts or sandboxing.
 codex_yolo = false
