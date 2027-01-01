@@ -267,6 +267,7 @@ def agents(home):
     term.expect('done  codex in work completed')
 
 
-for test in [view_and_diff, worktrees, hostile_repository, agents]:
-    sandbox(test)
-    print(f'{test.__name__} passed')
+if __name__ == '__main__':
+    for test in [view_and_diff, worktrees, hostile_repository, agents]:
+        sandbox(test)
+        print(f'{test.__name__} passed')

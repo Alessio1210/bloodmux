@@ -33,6 +33,21 @@ Press **:** on the dashboard to run a command directly. Press **Tab** to
 complete a command or a project name after `opws ` or `openworkspace `.
 Press **Tab** again to cycle through matches, then **Enter** to run.
 
+## Agents, Git and workspaces
+
+| Where | Key or command | Action |
+| --- | --- | --- |
+| Dashboard / shell | **v** / **Ctrl+b g**, `:git` | Branch, changes and diff viewer |
+| Dashboard / shell | **a** / **Ctrl+b a**, `:agents` | Agent status: running, waiting, completed |
+| Dashboard / shell | **/** / **Ctrl+b f**, `:find` | Fuzzy finder |
+| Anywhere | `:wt`, `:wt new BRANCH` | Git worktrees for parallel agents |
+| Anywhere | `:template [NAME]` | Open a predefined layout |
+| Anywhere | `:save`, `:restore [saved]` | Restore layouts after a restart |
+| Anywhere | `:upgrade` | Load an installed update, keeping programs running |
+
+Details: [Git, worktrees and agents](docs/git-agents.md) and
+[sessions, templates, finder, config and updates](docs/workspaces.md).
+
 ## Commands
 
 | Command | Action |
@@ -102,7 +117,8 @@ dashboard stops an empty server or detaches when tabs remain.
 ## Loading an update
 
 Running `bmux` after installing an update reconnects to the existing server.
-If new shortcuts do not work, save your work and exit all shells and programs
+Run `:upgrade` to load the new build while programs keep running. A server older
+than that command cannot do this: save your work and exit all shells and programs
 in every project. Press **q** on the empty dashboard, then run `bmux` again.
 Detaching keeps the previous server and its key bindings running.
 
@@ -110,9 +126,8 @@ Detaching keeps the previous server and its key bindings running.
 
 Copy [config.example](config.example) to `~/.config/bloodmux/config` or
 edit the file created by `make install`. Use `:config` to edit it in Neovim.
-Set `agent = claude`, save, and run `:agent` to launch Claude Code. Each
-launch reads `agent` and `codex_yolo` again. Other settings apply on server
-restart. Existing agent processes keep running.
+Set `agent = claude`, save, and run `:agent` to launch Claude Code. Changes
+apply within a second. Existing agent processes keep running.
 To remap splits, set `split_vertical = v`, `split_horizontal = s` and
 `switch_pane = f`, for example. Use three distinct printable ASCII keys.
 Existing leader shortcuts, spaces and `=` are reserved.
@@ -127,7 +142,8 @@ Linux. Native Windows and ConPTY are unsupported.
 
 One server per home directory accepts one attached terminal. The pane list grows
 dynamically, subject to available memory, processes and file descriptors. Programs keep running while detached, until they exit
-or the server stops. A reboot ends live sessions. Project paths and Markdown
+or the server stops. A reboot ends live sessions; `:restore` reopens the layout
+with fresh shells. Project paths and Markdown
 files persist under `~/.local/share/bloodmux/`. Keep the project list in
 order because numbered note directories correspond to registration order.
 
@@ -144,10 +160,13 @@ Make and libvterm development files on Linux. Run `make install` and put
 `~/.local/bin` on PATH. The installer preserves existing configuration.
 
 Run `make test` with Python 3, Bash, Git, gio and Neovim available. The integration
-test uses a temporary home and a local stand-in for GitHub CLI.
+tests use a temporary home and a local stand-in for GitHub CLI.
 
 [main.blood](main.blood) manages the dashboard, commands, tabs and persistence.
+[git_agents.blood](git_agents.blood) and [workspaces.blood](workspaces.blood)
+hold the features above.
 [native.c](native.c) uses Linux PTYs, a Unix socket and libvterm. Bloodmux
 reserves the first row for tabs and renders changed terminal rows below it.
 The virtual screen handles terminal queries and replays tabs on focus changes.
-Some terminal modes, mouse input, graphics and scrollback are limited. Performance has not been compared with tmux.
+Some terminal modes, mouse input, graphics and scrollback are limited. See [benchmarks](benchmarks/) for comparisons with tmux: Bloodmux
+uses less memory and echoes keys quickly, but handles large output more slowly.

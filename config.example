@@ -1,4 +1,4 @@
-# Settings load at server startup except agent and codex_yolo.
+# Changes apply within a second.
 # Leader is Ctrl plus one lowercase letter.
 leader = b
 root = ~/projects
@@ -14,3 +14,14 @@ codex_yolo = false
 split_vertical = +
 split_horizontal = -
 switch_pane = o
+
+# Agent notifications to your terminal, and to notify-send.
+notify = true
+desktop_notify = false
+# Show branch and changes on the dashboard.
+git_summary = true
+
+# :template NAME opens tabs (comma) and panes (+ right, - below).
+# template.dev = nvim + agent, shell
+# test_runner = make
+# test_arg = test

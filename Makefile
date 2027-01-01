@@ -6,7 +6,7 @@ build:
 
 install: build
 	@if test -S "$(HOME)/.local/share/bloodmux/session.sock" && ! cmp -s bloodmux "$(PREFIX)/bin/bloodmux"; then \
-		echo "Bloodmux is running. Save work, exit all tabs, then press q on the dashboard and run bmux to load the new build."; \
+		echo "Bloodmux is running. Run :upgrade inside it to load the new build. Older servers need a restart."; \
 	fi
 	install -Dm755 bloodmux "$(PREFIX)/bin/bloodmux"
 	ln -sfn bloodmux "$(PREFIX)/bin/bmux"
@@ -18,3 +18,5 @@ test: build
 	blood lint
 	blood test
 	python3 tests/session.py
+	python3 -B tests/git_agents.py
+	python3 -B tests/workspaces.py

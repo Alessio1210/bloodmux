@@ -110,7 +110,7 @@ Settings in `~/.config/bloodmux/config`:
 | --- | --- | --- |
 | `notify` | `true` | Send BEL and OSC 9 to your terminal, which may raise a notification |
 | `desktop_notify` | `false` | Also run `notify-send`, which works while detached |
-| `git_summary` | `true` | Show the Git line on the dashboard. Read at server start |
+| `git_summary` | `true` | Show the Git line on the dashboard |
 
 Git commands run while you wait, and terminal output pauses meanwhile: at most
 half a second for the dashboard line, ten seconds for the view and one minute
@@ -139,13 +139,14 @@ Sample on one machine, 8 panes with 500 lines each, tmux 3.8a:
 
 | Measure | Bloodmux | tmux |
 | --- | --- | --- |
-| Attached server PSS | 2.1 MiB | 3.1 MiB |
-| Detached server PSS | 2.5 MiB | 3.6 MiB |
-| Attached idle CPU | 0.019% | 0.004% |
-| Attached wakeups per second | 6.7 | 0.2 |
+| Attached server PSS | 2.2 MiB | 3.0 MiB |
+| Detached server PSS | 2.5 MiB | 3.5 MiB |
+| Attached idle CPU | 0.021% | 0.004% |
+| Detached idle CPU | 0.009% | 0.000% |
+| Attached wakeups per second | 6.7 | 0.1 |
 
 Bloodmux wakes more often because an attached server polls for terminal size
-changes every 150 ms.
+changes every 150 ms. A detached one wakes once a second to save the layout.
 
 ## Tests
 
