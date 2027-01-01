@@ -1,7 +1,7 @@
 namespace bloodmux
 
 priv extern service Native {
-    priv fn mouse(enabled:i32, context:i32) = "bm_mouse";
+    priv fn controls(enabled:i32, context:i32, resize:i32) = "bm_controls";
     priv fn save_due() -> i32 = "bm_save_due";
     priv fn clicked() -> i32 = "bm_clicked";
     priv fn config_changed(path:[u8]) -> i32 = "bm_config_changed";
@@ -52,6 +52,7 @@ priv struct App {
     last_save: str = ""
     pick: u64 = 0
     config: str = ""
+    ctrl_resize: bool = true
     mouse: bool = true
     mouse_context: bool = false
     state: str
@@ -180,6 +181,33 @@ priv fn move_tab(mut tabs: Vec<Tab>, indices: Vec<u64>, from: u64, to: u64) {
     }
 }
 
+priv fn in_command(a: App) -> bool {
+    a.mode == ":" && a.current >= 0
+}
+
+// Keep the PTYs attached. Only the reserved tab row changes while typing.
+priv fn command_bar(a: App) needs { Native } {
+    let width = Native.size() % 65536
+    if width < 6 { return }
+    let size = if width > 62 { 60 } else { width - 2 }
+    let start = (width - size) / 2 + 1
+    let hint = if size < 32 { "" } else if a.message.is_empty() { "Tab complete" }
+        else { clip(a.message.split("  ")[0],12) }
+    let room = size - 4 - hint.len()
+    let offset = if a.line.len() > room { a.line.len() - room } else { 0 }
+    while offset < a.line.len() && a.line.floor_char_boundary(offset) != offset { offset += 1 }
+    let text = a.line[offset..a.line.len()].clone()
+    let bg = "\x1b[0;48;5;237;38;5;255m"
+    let bar = "\x1b7\x1b[1;1H\x1b[0;48;5;235m\x1b[2K\x1b[1;${start}H$bg${repeat(" ",size)}"
+    bar.push("\x1b[1;${start}H\x1b[1;48;5;111;38;5;232m :$bg${clean(text,room,0)}▏")
+    if !hint.is_empty() {
+        let col = start + size - hint.len() - 1
+        bar.push("\x1b[1;${col}H\x1b[38;5;250m$hint")
+    }
+    bar.push("\x1b[0m\x1b8")
+    Native.output(std.bytes.of_str(bar))
+}
+
 priv fn tab_bar(a: App) needs { Native } {
     let width = Native.size() % 65536
     if width < 2 { return }
@@ -275,8 +303,9 @@ priv fn draw(mut a: App) needs { Native } {
 }
 
 priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
-    Native.mouse(if a.mode == "term" && a.current != a.config_id && a.mouse { 1 } else { 0 },
-                 if a.mouse_context { 1 } else { 0 })
+    Native.controls(if (a.mode == "term" || in_command(a)) && a.current != a.config_id && a.mouse { 1 } else { 0 },
+                 if a.mouse_context { 1 } else { 0 },
+                 if a.ctrl_resize { 1 } else { 0 })
     if a.mode == "git-run" {
         let _ = Native.focus(a.ga.job,[])
         Native.output(std.bytes.of_str("\x1b7\x1b[1;1H Git · Enter to return after completion\x1b8"))
@@ -285,7 +314,7 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
     if is_view(a.mode) {
         view_render(mut a)
         return }
-    if a.mode == "term" {
+    if a.mode == "term" || in_command(a) {
         if a.current == a.config_id { a.zoomed = Native.focus(a.current,[]) == 0 }
         else {
             for t in a.tabs {
@@ -295,7 +324,7 @@ priv fn render(mut a: App, previous: u64, scrolling: bool) needs { Native } {
                 }
             }
         }
-        tab_bar(a)
+        if in_command(a) { command_bar(a) } else { tab_bar(a) }
         return }
     if !scrolling { let _ = Native.focus(-1,[]) }
     let size = Native.size()
@@ -854,6 +883,7 @@ pub fn main() -> u8 {
             vertical: vertical.byte(0).to_i32(), horizontal: horizontal.byte(0).to_i32(),
             switch_pane: switch_pane.byte(0).to_i32(),
             leader: leader.byte(0).to_i32() & 31, projects: [""], labels: ["+ New Project"], tabs: [] }
+        a.ctrl_resize = setting(config,"ctrl_resize","true") == "true"
         a.mouse = setting(config,"mouse","true") == "true"
         a.mouse_context = setting(config,"mouse_context","false") == "true"
         a.ga.summaries = setting(config,"git_summary","true") == "true"
@@ -932,13 +962,14 @@ pub fn main() -> u8 {
                 let latest = if k != 258 || Native.config_changed(std.bytes.of_str(config_path)) == 1 { std.sys.Fs.read_text(config_path) ?? "" } else { "" }
                 // An empty read is usually a save caught halfway through.
                 let changed = !latest.is_empty() && latest != a.config
+                let old_resize = a.ctrl_resize
                 let old_mouse = a.mouse
                 let old_context = a.mouse_context
                 if changed { reload_config(mut a,latest) }
                 if k == 258 {
                     if Native.save_due() == 1 { autosave(mut a) }
                     if changed && a.mode == "term" {
-                        if old_mouse != a.mouse || old_context != a.mouse_context { draw(mut a) }
+                        if old_resize != a.ctrl_resize || old_mouse != a.mouse || old_context != a.mouse_context { draw(mut a) }
                         else { tab_bar(a) }
                     }
                     else if changed || a.mode == "agents" { draw(mut a) }
@@ -978,7 +1009,7 @@ pub fn main() -> u8 {
                         index = (index + 1) % candidates.len()
                         if a.mode == "Folder" && candidates.len() == 1 { candidates.clear() }
                     }
-                    draw(mut a)
+                    if in_command(a) { command_bar(a) } else { draw(mut a) }
                     continue
                 }
                 candidates.clear()
@@ -1097,7 +1128,12 @@ pub fn main() -> u8 {
                 match k {
                     102 => command(mut a,"find"),
                     91 => Native.scroll(a.current),
-                    58 => prompt(mut a,":"),
+                    58 => {
+                        prompt(mut a,":")
+                        a.message = ""
+                        command_bar(a)
+                        continue
+                    },
                     99 => command(mut a,"tab"),
                     110 => cycle(mut a,false),
                     112 => cycle(mut a,true),
@@ -1161,11 +1197,14 @@ pub fn main() -> u8 {
                     if a.tabs.is_empty() && a.config_id < 0 { Native.finish(); return 0 }
                     else { Native.detach() }
                 }
+            } else if in_command(a) && (k == 27 || k == 3 || k == 13 && a.line.trim().is_empty()) {
+                a.mode = "term"
+                a.message = ""
+                tab_bar(a)
+                continue
             } else if k == 27 || k == 3 {
-                let was_palette = a.mode == ":"
                 a.mode = "home"
                 a.message = ""
-                if a.current >= 0 && a.mode == "home" && was_palette { a.mode = "term" }
             } else if a.mode == "Trash? [y/N]" {
                 a.mode = "home"
                 a.message = ""
@@ -1185,7 +1224,7 @@ pub fn main() -> u8 {
             } else if k >= 32 && k < 127 && a.line.len() < 1024 {
                 a.line.push(std.text.from_utf8([k.to_u8()]) ?? "")
             }
-            draw(mut a)
+            if in_command(a) { command_bar(a) } else { draw(mut a) }
         }
     }
 }

@@ -86,6 +86,36 @@ static void selected_text(Screen *s, int x, int y) {
     agent_selection(text);
 }
 
+static int move_divider(Pane *owner, int pos) {
+  Divider d = owner->divider;
+  if (!d.span || pos == d.pos)
+    return 0;
+  owner->ratio = maximum(
+      1, minimum(9999, (int)((long long)(pos - d.origin) * 10000 / d.length)));
+  return 256;
+}
+
+// Choose the innermost matching split so reversing the arrow undoes a move.
+static int resize_arrow(int key) {
+  Pane *a = &panes[active], *owner = NULL;
+  int vertical = key == 'C' || key == 'D';
+  int start = vertical ? a->x : a->y;
+  int end = start + (vertical ? a->area.ws_col : a->area.ws_row);
+  int cross = vertical ? a->y : a->x;
+  for (int i = 0; i < capacity; i++) {
+    Divider d = panes[i].divider;
+    if (!d.span || d.vertical != vertical || cross < d.from ||
+        cross >= d.from + d.span || (d.pos != start - 1 && d.pos != end))
+      continue;
+    if (!owner || d.length < owner->divider.length)
+      owner = &panes[i];
+  }
+  if (!owner)
+    return 0;
+  int delta = key == 'A' || key == 'D' ? -1 : 1;
+  return move_divider(owner, owner->divider.pos + delta);
+}
+
 static int mouse_event(int button, int x, int y, int up) {
   x--;
   y -= 2;
@@ -132,14 +162,7 @@ static int mouse_event(int button, int x, int y, int up) {
     Divider d = a->divider;
     if (up)
       drag = -1;
-    if (!d.span)
-      return 0;
-    int pos = d.vertical ? x : y;
-    if (pos == d.pos)
-      return 0;
-    a->ratio = maximum(1, minimum(9999, (int)((long long)(pos - d.origin) *
-                                              10000 / d.length)));
-    return 256;
+    return move_divider(a, d.vertical ? x : y);
   } else if (live(selecting)) {
     Pane *a = &panes[selecting];
     x -= a->x;
@@ -162,25 +185,35 @@ static int mouse_event(int button, int x, int y, int up) {
 }
 
 // Leave ordinary escape sequences untouched. A report can straddle tty reads.
-static int mouse_report(unsigned char *buf, size_t *end, size_t off, int *event,
-                        int enabled) {
+static int pane_report(unsigned char *buf, size_t *end, size_t off, int *event,
+                       int enabled, int resize) {
   for (;;) {
     size_t n = *end - off;
-    if (memcmp(buf + off, "\033[<", minimum(n, 3)))
+    if (resize && !memcmp(buf + off, "\033[1;5", minimum(n, 5))) {
+      if (n >= 6) {
+        int key = buf[off + 5];
+        if (key >= 'A' && key <= 'D')
+          *event = resize_arrow(key);
+        return *event ? 6 : 0;
+      }
+    } else if (!mouse_enabled || memcmp(buf + off, "\033[<", minimum(n, 3))) {
       return 0;
-    int v[3] = {0}, field = 0;
-    for (size_t j = 3; j < n; j++) {
-      int ch = buf[off + j];
-      if (ch >= '0' && ch <= '9' && v[field] < 100000)
-        v[field] = v[field] * 10 + ch - '0';
-      else if (ch == ';' && field < 2)
-        field++;
-      else if ((ch == 'M' || ch == 'm') && field == 2) {
-        if (enabled)
-          *event = mouse_event(v[0], v[1], v[2], ch == 'm');
-        return j + 1;
-      } else
-        return 0;
+    }
+    if (n >= 3 && buf[off + 2] == '<') {
+      int v[3] = {0}, field = 0;
+      for (size_t j = 3; j < n; j++) {
+        int ch = buf[off + j];
+        if (ch >= '0' && ch <= '9' && v[field] < 100000)
+          v[field] = v[field] * 10 + ch - '0';
+        else if (ch == ';' && field < 2)
+          field++;
+        else if ((ch == 'M' || ch == 'm') && field == 2) {
+          if (enabled)
+            *event = mouse_event(v[0], v[1], v[2], ch == 'm');
+          return j + 1;
+        } else
+          return 0;
+      }
     }
     struct pollfd more = {0, POLLIN, 0};
     if (*end >= 4096 || poll(&more, 1, 12) <= 0)

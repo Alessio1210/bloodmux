@@ -21,9 +21,10 @@
 typedef struct {
   int vertical, pos, from, span, origin, length;
 } Divider;
-static int mouse_enabled, context_enabled;
+static int mouse_enabled, context_enabled, ctrl_resize;
 static int drag = -1, selecting = -1, start_x, start_y, clicked;
-void bm_mouse(int enabled, int context) {
+void bm_controls(int enabled, int context, int resize) {
+  ctrl_resize = resize;
   if (!enabled) drag = selecting = -1;
   mouse_enabled = enabled;
   context_enabled = context;
@@ -863,9 +864,10 @@ int bm_event(int pass) {
     // Code 257 means that an agent's status changed.
     if (ga_take_change())
       return 257;
-    if (mouse_enabled && live(active) && off < end && pending[off] == 27) {
+    int resize = ctrl_resize && pass >= 0 && live(active) && !panes[active].scrolling;
+    if ((mouse_enabled || resize) && live(active) && off < end && pending[off] == 27) {
       int event = 0;
-      int used = mouse_report(pending, &end, off, &event, pass >= 0);
+      int used = pane_report(pending, &end, off, &event, pass >= 0, resize);
       if (used) {
         off += used;
         if (event) return event;
@@ -891,7 +893,7 @@ int bm_event(int pass) {
       }
       size_t from = off;
       while (off < end && pending[off] != pass &&
-             (!mouse_enabled || off == from || pending[off] != 27))
+             (!(mouse_enabled || resize) || off == from || pending[off] != 27))
         off++;
       bm_input(active, (char *)pending + from, off - from);
       continue;

@@ -33,6 +33,31 @@ def wait_for(predicate, what):
         time.sleep(.05)
 
 
+def command_bar(home):
+    term = Terminal(home)
+    open_shell(term, project(home, 'command-demo'))
+    term.send('\x02+')
+    term.expect(' 1 ▶ sh ')
+    term.send("export KEEP=41; (sleep .5; echo live-$((KEEP+1))) &\r")
+    term.drain(.1)
+    term.send('\x02:op\t')
+    frame = term.expect('opws▏')
+    assert b'\x1b[1;31H' in frame  # 60 columns centered in a 120-column tty
+    assert b'\x1b[2J' not in frame and b'New Project' not in frame
+    term.expect('live-42')
+    term.send('\t')
+    term.expect('openworkspace▏')
+    term.send('\x1b')
+    frame = term.expect(' 1 ▶ sh ')
+    assert b'\x1b[2J' not in frame
+    term.send('echo kept-$((KEEP+2))\r')
+    term.expect('kept-43')
+    term.send('\x02:' + 'x'*65 + '末尾')
+    term.expect('末尾▏')
+    term.send('\x03\x02:newt\t\r')
+    term.expect(' 2 sh ')
+
+
 def restoration(home):
     path = project(home, 'alpha')
     state = home / '.local/share/bloodmux'
@@ -265,6 +290,6 @@ def upgrade(home):
         git_agents.binary = original
 
 
-for test in [restoration, templates, finder, live_config, shrink_scroll_region, scrollback, upgrade]:
+for test in [command_bar, restoration, templates, finder, live_config, shrink_scroll_region, scrollback, upgrade]:
     sandbox(test)
     print(f'{test.__name__} passed')

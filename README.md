@@ -57,7 +57,9 @@ to existing folders. Notes and remote repositories stay intact. Restore
 the folder from Trash and reopen its original path to recover the notes.
 Removal requires `/usr/bin/gio` and a filesystem with Trash support.
 
-Press **:** on the dashboard to run a command directly. Press **Tab** to
+Inside a project, press **Ctrl+b** then **:** to type in a small command bar
+centered above the live panes. **Esc** returns to the same pane.
+On the dashboard, press **:** directly. Press **Tab** to
 complete a command or a project name after `opws ` or `openworkspace `.
 Press **Tab** again to cycle through matches, then **Enter** to run.
 
@@ -115,6 +117,7 @@ active tab. Press **Ctrl+b**, release, then press a key.
 | `+` | Split vertically, with a new shell on the right |
 | `-` | Split horizontally, with a new shell below |
 | Arrow keys | Focus the neighboring pane in that direction |
+| **Ctrl+Arrow** (without leader) | Move the nearest matching divider one cell. Hold to repeat. Set `ctrl_resize = false` for shell or editor shortcuts. |
 | `o` | Cycle through panes in layout order |
 | `m` | Move the focused pane, keeping its program running |
 | `k` | Kill the focused pane immediately. Unsaved work can be lost |

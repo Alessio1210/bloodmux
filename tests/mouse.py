@@ -92,3 +92,38 @@ def selection(home):
 
 sandbox(selection)
 print('Mouse selection drafts and agent picker passed')
+
+
+def keyboard_resize(home):
+    path = home / 'demo'
+    path.mkdir()
+    config = home / '.config/bloodmux/config'
+    config.parent.mkdir(parents=True)
+    config.write_text('mouse = false\n')
+    t = Terminal(home)
+    t.send(f'o{path}\r')
+    t.expect(' 1 sh ')
+    t.send('\x02+\x02-')
+    t.expect('3/3')
+    ctrl = '\x1b[1;5'
+    t.send((ctrl + 'D') * 3 + ctrl + 'A' + 'stty size\r')
+    t.expect('15 63')
+    t.send(ctrl + 'C' + ctrl + 'B' + 'stty size\r')
+    t.expect('14 62')
+    t.send('\x02\x1b[D')
+    t.expect('1/3')
+    t.send(ctrl + 'C' + 'stty size\r')
+    t.expect('29 58')
+    # A missing divider and a disabled binding both pass through unchanged.
+    for key in ['A', 'C']:
+        if key == 'C':
+            config.write_text('mouse = false\nctrl_resize = false\n')
+            t.expect('1/3')
+        t.send('stty raw -echo; echo READY-$((20+22)); dd bs=1 count=6 2>/dev/null | od -An -tx1; stty sane\r')
+        t.expect('READY-42')
+        t.send(ctrl + key)
+        t.expect('1b 5b 31 3b 35 ' + format(ord(key), 'x'))
+
+
+sandbox(keyboard_resize)
+print('Ctrl+Arrow resize, repeat, focus and passthrough passed')

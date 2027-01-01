@@ -35,3 +35,6 @@ scrollback = 2000
 mouse = true
 # Send selected terminal text to an agent as an unsent draft.
 mouse_context = false
+
+# Ctrl+Arrow moves a divider. Set false to keep shell/editor shortcuts.
+ctrl_resize = true
