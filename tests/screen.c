@@ -105,8 +105,34 @@ static int compare(VTermScreen *reference, const Screen *s) {
   return 1;
 }
 
+// Resizes with nothing reset in between and no reference screen to shield
+// screen.c: scroll regions, margins and saved cursors outlive the old size.
+static void survive(int runs) {
+  for (int run = 0; run < runs; run++) {
+    seed = run + 100001;
+    int rows = 2 + pick(40), cols = 4 + pick(80);
+    VTerm *vt = vterm_new(rows, cols);
+    vterm_set_utf8(vt, 1);
+    Screen *s = screen_new(vt, rows, cols);
+    for (int step = 0; step < 600; step++) {
+      if (!pick(20)) {
+        rows = 2 + pick(40);
+        cols = 4 + pick(80);
+        screen_resize(s, rows, cols);
+        continue;
+      }
+      char input[128];
+      size_t n = command(input, rows, cols);
+      vterm_input_write(vt, input, n);
+    }
+    vterm_free(vt);
+    screen_free(s);
+  }
+}
+
 int main(int argc, char **argv) {
   int runs = argc > 1 ? atoi(argv[1]) : 3000;
+  survive(runs);
   for (int run = 0; run < runs; run++) {
     seed = run + 1;
     int rows = 2 + pick(12), cols = 4 + pick(40);
@@ -123,12 +149,12 @@ int main(int argc, char **argv) {
       size_t n = command(input, rows, cols);
       int resized = !pick(60);
       if (resized) {
-        // libvterm's screen layer crashes on side margins that outlive a resize.
-        const char *reset = "\033[?69l\033[r";
-        vterm_input_write(a, reset, strlen(reset));
-        vterm_input_write(b, reset, strlen(reset));
         rows = 2 + pick(12);
         cols = 4 + pick(40);
+        // The reference needs the reset that screen_resize applies itself.
+        const char *reset = "\030\033[?69l\033[r";
+        vterm_input_write(a, reset, strlen(reset));
+        vterm_input_write(b, reset, strlen(reset));
         vterm_set_size(a, rows, cols);
         screen_resize(s, rows, cols);
       } else {

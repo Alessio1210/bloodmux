@@ -315,6 +315,17 @@ void screen_free(Screen *s) {
 }
 
 void screen_resize(Screen *s, int rows, int cols) {
+  // libvterm keeps a scroll region that no longer fits, and the next line feed
+  // then crashes it. Reset region and margins first, as xterm does on resize.
+  // The leading cancel ends any half received escape sequence.
+  if (rows < s->rows || cols < s->cols) {
+    VTermPos at;
+    vterm_state_get_cursorpos(vterm_obtain_state(s->vt), &at);
+    char reset[48];
+    int n = snprintf(reset, sizeof reset, "\030\033[?69l\033[r\033[%d;%dH",
+                     at.row + 1, at.col + 1);
+    vterm_input_write(s->vt, reset, n);
+  }
   vterm_set_size(s->vt, rows, cols);
 }
 

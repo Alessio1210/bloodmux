@@ -140,6 +140,21 @@ def live_config(home):
     term.expect('↑↓ select')
 
 
+def shrink_scroll_region(home):
+    # A scroll region left below a shrunken pane used to crash the server.
+    path = project(home, 'epsilon')
+    term = Terminal(home)
+    open_shell(term, path)
+    term.send("printf '\\033[20r\\033[H'; export KEPT=yes\r")
+    term.drain()
+    term.send('\x02-')
+    term.expect(' 1 \u25bc sh ')
+    term.send('\x02o')
+    term.expect(' 1 \u25b2 sh ')
+    term.send('\r' * 30 + 'echo "alive-$KEPT"\r')
+    term.expect('alive-yes')
+
+
 def upgrade(home):
     path = project(home, 'delta')
     # Run from a private copy so that it can be replaced, as an install would.
@@ -200,6 +215,6 @@ def upgrade(home):
         git_agents.binary = original
 
 
-for test in [restoration, templates, finder, live_config, upgrade]:
+for test in [restoration, templates, finder, live_config, shrink_scroll_region, upgrade]:
     sandbox(test)
     print(f'{test.__name__} passed')
