@@ -16,13 +16,17 @@
 #include <unistd.h>
 #include <vterm.h>
 
-#define MAX 128
 typedef struct {
   int fd;
   VTerm *vt;
   VTermScreen *screen;
+  int top, bottom, cursor, shape, paste;
+  int visible, x, y;
+  struct winsize area;
 } Pane;
-static Pane panes[MAX];
+static Pane *panes;
+static struct pollfd *fds;
+static int capacity;
 static int active = -1, listener = -1, client = -1;
 static struct winsize size;
 static struct termios cooked;
@@ -113,7 +117,7 @@ static int wait_client(int s) {
     return -1;
   }
   printf("\033[0m\033[?25h\033[?1l\033[?2004l\033[?1000l\033[?1002l\033[?"
-         "1006l\033[?1049l");
+         "1006l\033[0 q\033[?1049l");
   fflush(stdout);
   return 0;
 }
@@ -232,15 +236,202 @@ int bm_trash(const char *p, size_t n, const char *r, size_t m) {
   return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+// Row one belongs to Bloodmux, even when the child clears its alternate screen.
+static struct winsize content_size(void) {
+  struct winsize w = size;
+  if (w.ws_row > 1) {
+    w.ws_ypixel -= w.ws_ypixel / w.ws_row;
+    w.ws_row--;
+  }
+  return w;
+}
+
+// A tab is a prefix tree: -1 divides columns, -2 divides rows, leaves are PTYs.
+// Measure from leaves to root, then assign rectangles from root to leaves.
+typedef struct {
+  int x, y, w, h, right, end, minw, minh;
+} Box;
+
+static void place(Pane *a, Box box) {
+  struct winsize w = content_size();
+  a->visible = 1;
+  a->x = box.x;
+  a->y = box.y;
+  w.ws_xpixel = (unsigned)w.ws_xpixel * box.w / w.ws_col;
+  w.ws_ypixel = (unsigned)w.ws_ypixel * box.h / w.ws_row;
+  w.ws_col = box.w;
+  w.ws_row = box.h;
+  if (!memcmp(&a->area, &w, sizeof w))
+    return;
+  a->area = w;
+  ioctl(a->fd, TIOCSWINSZ, &w);
+  vterm_set_size(a->vt, w.ws_row, w.ws_col);
+}
+
+static int maximum(int x, int y) { return x > y ? x : y; }
+static int minimum(int x, int y) { return x < y ? x : y; }
+
+static int arrange(const int32_t *tree, int n, int id) {
+  struct winsize w = content_size();
+  Box full = {.w = w.ws_col, .h = w.ws_row};
+  if (n <= 1) {
+    place(&panes[id], full);
+    return 1;
+  }
+  Box *boxes = calloc(n, sizeof *boxes);
+  if (!boxes)
+    goto zoom;
+  for (int i = n - 1; i >= 0; i--) {
+    Box *p = boxes + i;
+    if (tree[i] >= 0) {
+      p->minw = 4;
+      p->minh = 2;
+      p->end = i + 1;
+      continue;
+    }
+    if (i + 1 >= n || boxes[i + 1].end >= n)
+      goto zoom;
+    p->right = boxes[i + 1].end;
+    Box l = boxes[i + 1], r = boxes[p->right];
+    p->end = r.end;
+    p->minw = tree[i] == -1 ? l.minw + 1 + r.minw : maximum(l.minw, r.minw);
+    p->minh = tree[i] == -2 ? l.minh + 1 + r.minh : maximum(l.minh, r.minh);
+  }
+  if (boxes->end != n || boxes->minw > full.w || boxes->minh > full.h)
+    goto zoom;
+  boxes->w = full.w;
+  boxes->h = full.h;
+  for (int i = 0; i < n; i++) {
+    Box p = boxes[i];
+    if (tree[i] >= 0) {
+      place(&panes[tree[i]], p);
+      continue;
+    }
+    Box *l = boxes + i + 1, *r = boxes + p.right;
+    l->x = r->x = p.x;
+    l->y = r->y = p.y;
+    l->w = r->w = p.w;
+    l->h = r->h = p.h;
+    printf("\033[38;5;245m");
+    if (tree[i] == -1) {
+      l->w = maximum(l->minw, minimum((p.w - 1) / 2, p.w - 1 - r->minw));
+      r->x += l->w + 1;
+      r->w -= l->w + 1;
+      for (int j = 0; j < p.h; j++)
+        printf("\033[%d;%dH│", p.y + 2 + j, r->x);
+    } else {
+      l->h = maximum(l->minh, minimum((p.h - 1) / 2, p.h - 1 - r->minh));
+      r->y += l->h + 1;
+      r->h -= l->h + 1;
+      printf("\033[%d;%dH", r->y + 1, p.x + 1);
+      for (int j = 0; j < p.w; j++)
+        printf("─");
+    }
+  }
+  // Mark the focused rectangle on its bordering dividers.
+  Pane *a = &panes[id];
+  printf("\033[38;5;111m");
+  for (int side = 0; side < 2; side++) {
+    int x = side ? a->x + a->area.ws_col : a->x - 1;
+    int y = side ? a->y + a->area.ws_row : a->y - 1;
+    if (x >= 0 && x < full.w)
+      for (int j = 0; j < a->area.ws_row; j++)
+        printf("\033[%d;%dH│", a->y + 2 + j, x + 1);
+    if (y >= 0 && y < full.h) {
+      printf("\033[%d;%dH", y + 2, a->x + 1);
+      for (int j = 0; j < a->area.ws_col; j++)
+        printf("─");
+    }
+  }
+  printf("\033[0m");
+  free(boxes);
+  return 1;
+zoom:
+  free(boxes);
+  place(&panes[id], full);
+  return 0;
+}
+
+// Adjacent panes share one divider. Prefer greatest overlap, then nearest
+// center.
+int bm_neighbor(int direction) {
+  if (active < 0)
+    return -1;
+  Pane *a = &panes[active];
+  int best = active, overlap = 0, distance = INT_MAX;
+  for (int i = 0; i < capacity; i++) {
+    Pane *b = &panes[i];
+    if (!b->visible || i == active)
+      continue;
+    int dy = direction == 'A' || direction == 'B';
+    if ((direction == 'A' && b->y + b->area.ws_row + 1 != a->y) ||
+        (direction == 'B' && a->y + a->area.ws_row + 1 != b->y) ||
+        (direction == 'C' && a->x + a->area.ws_col + 1 != b->x) ||
+        (direction == 'D' && b->x + b->area.ws_col + 1 != a->x))
+      continue;
+    int x = dy ? a->x : a->y, y = dy ? b->x : b->y;
+    int w = dy ? a->area.ws_col : a->area.ws_row,
+        h = dy ? b->area.ws_col : b->area.ws_row;
+    int common = minimum(x + w, y + h) - maximum(x, y),
+        d = abs(2 * x + w - 2 * y - h);
+    if (common > 0 &&
+        (common > overlap || (common == overlap && d < distance))) {
+      best = i;
+      overlap = common;
+      distance = d;
+    }
+  }
+  return best;
+}
+static int damage(VTermRect rect, void *user) {
+  Pane *a = user;
+  if (rect.start_row < a->top)
+    a->top = rect.start_row;
+  if (rect.end_row > a->bottom)
+    a->bottom = rect.end_row;
+  return 1;
+}
+
+static int property(VTermProp prop, VTermValue *value, void *user) {
+  Pane *a = user;
+  if (prop == VTERM_PROP_CURSORVISIBLE)
+    a->cursor = value->boolean;
+  if (prop == VTERM_PROP_CURSORSHAPE)
+    a->shape = value->number;
+  return 1;
+}
+
+static const VTermScreenCallbacks callbacks = {.damage = damage,
+                                               .settermprop = property};
+
 int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
              const char *arg, size_t alen) {
   int i = 0;
-  while (i < MAX && panes[i].vt)
+  while (i < capacity && panes[i].vt)
     i++;
-  if (i == MAX)
-    return -1;
+  if (i == capacity) {
+    if (capacity > (INT_MAX - 300) / 2)
+      return -1;
+    int next = capacity ? capacity * 2 : 8;
+    struct pollfd *f = reallocarray(fds, next + 3, sizeof *f);
+    if (!f)
+      return -1;
+    fds = f;
+    Pane *grown = reallocarray(panes, next, sizeof *panes);
+    if (!grown)
+      return -1;
+    panes = grown;
+    memset(panes + capacity, 0, (next - capacity) * sizeof *panes);
+    // libvterm borrows the address of each callback context.
+    for (int j = 0; j < capacity; j++)
+      if (panes[j].vt)
+        vterm_screen_set_callbacks(panes[j].screen, &callbacks, &panes[j]);
+    capacity = next;
+  }
   Pane *a = &panes[i];
-  pid_t pid = forkpty(&a->fd, NULL, &cooked, &size);
+  struct winsize w = content_size();
+  *a = (Pane){.cursor = 1, .area = w};
+  pid_t pid = forkpty(&a->fd, NULL, &cooked, &w);
   if (pid < 0)
     return -1;
   if (!pid) {
@@ -266,15 +457,41 @@ int bm_spawn(const char *p, size_t n, const char *cmd, size_t len,
     sleep(2);
     _exit(127);
   }
-  a->vt = vterm_new(size.ws_row, size.ws_col);
+  a->vt = vterm_new(w.ws_row, w.ws_col);
   vterm_set_utf8(a->vt, 1);
   a->screen = vterm_obtain_screen(a->vt);
+  vterm_screen_set_callbacks(a->screen, &callbacks, a);
+  vterm_screen_set_damage_merge(a->screen, VTERM_DAMAGE_SCREEN);
   vterm_screen_enable_altscreen(a->screen, 1);
   vterm_screen_reset(a->screen, 1);
   return i;
 }
+static void release_pane(int id) {
+  Pane *a = &panes[id];
+  close(a->fd);
+  vterm_free(a->vt);
+  *a = (Pane){0};
+  if (active == id)
+    active = -1;
+}
+
+void bm_kill_tab(int id) {
+  if (id < 0 || id >= capacity || active != id || !panes[id].vt)
+    return;
+  // Resolve the groups from this PTY, never from a cached, reusable PID.
+  int fd = panes[id].fd;
+  pid_t session = tcgetsid(fd);
+  pid_t foreground = tcgetpgrp(fd);
+  if (session > 1 && session != getsid(0)) {
+    if (foreground > 1 && foreground != session)
+      kill(-foreground, SIGKILL);
+    kill(-session, SIGKILL);
+  }
+  release_pane(id);
+}
+
 void bm_input(int id, const char *s, size_t n) {
-  if (id >= 0 && id < MAX && panes[id].vt)
+  if (id >= 0 && id < capacity && panes[id].vt)
     sendall(panes[id].fd, s, n);
 }
 static void color(VTermScreen *s, VTermColor c, int bg) {
@@ -296,21 +513,16 @@ static void rune(unsigned u) {
     }
   }
 }
-// Replay only on focus changes. Foreground output normally passes through
-// directly.
-void bm_focus(int id) {
-  if (client < 0)
+// Paint only modified rows, with all cursor addresses relative to the pane.
+static void paint(Pane *a) {
+  struct winsize w = a->area;
+  if (size.ws_row < 2)
     return;
-  active = id;
-  out("\033[?1049h\033[?25l\033[?1l\033[?2004l\033[?1000l\033[?1002l\033[?"
-      "1006l\033[0m\033[r\033[H\033[2J");
-  if (id < 0)
-    return;
-  Pane *a = &panes[id];
-  for (int r = 0; r < size.ws_row; r++) {
-    printf("\033[%d;1H", r + 1);
+  printf("\033[?2026h\033[?25l");
+  for (int r = a->top; r < a->bottom && r < w.ws_row; r++) {
+    printf("\033[%d;%dH", r + 2 + a->y, 1 + a->x);
     VTermScreenCell prev = {0};
-    for (int c = 0; c < size.ws_col; c++) {
+    for (int c = 0; c < w.ws_col; c++) {
       VTermScreenCell x = {0};
       vterm_screen_get_cell(a->screen, (VTermPos){r, c}, &x);
       if (x.chars[0] == UINT32_MAX)
@@ -333,10 +545,41 @@ void bm_focus(int id) {
           rune(x.chars[j]);
     }
   }
+  a->top = w.ws_row;
+  a->bottom = 0;
+  // Background output must leave the cursor in the focused pane.
+  a = &panes[active];
   VTermPos pos;
   vterm_state_get_cursorpos(vterm_obtain_state(a->vt), &pos);
-  printf("\033[0m\033[%d;%dH\033[?25h", pos.row + 1, pos.col + 1);
+  printf("\033[0m\033[%d;%dH\033[%d q%s\033[?2026l", pos.row + 2 + a->y,
+         pos.col + 1 + a->x,
+         a->shape == VTERM_PROP_CURSORSHAPE_BAR_LEFT    ? 6
+         : a->shape == VTERM_PROP_CURSORSHAPE_UNDERLINE ? 4
+                                                        : 2,
+         a->cursor ? "\033[?25h" : "");
   fflush(stdout);
+}
+
+int bm_focus(int id, const int32_t *tree, size_t n) {
+  if (client < 0)
+    return 1;
+  active = id;
+  for (int i = 0; i < capacity; i++)
+    panes[i].visible = 0;
+  out("\033[?25l\033[?1l\033[?2004l\033[?1000l\033[?1002l\033[?1006l\033["
+      "0m\033[r\033[H\033[2J");
+  if (id < 0)
+    return 1;
+  int fit = arrange(tree, n, id);
+  for (int i = 0; i < capacity; i++)
+    if (panes[i].visible) {
+      panes[i].top = 0;
+      panes[i].bottom = panes[i].area.ws_row;
+      paint(&panes[i]);
+    }
+  if (panes[id].paste)
+    out("\033[?2004h");
+  return fit;
 }
 // Positive events above 255 represent resize, reconnect or a closed PTY.
 int bm_event(int pass) {
@@ -354,12 +597,13 @@ int bm_event(int pass) {
       bm_input(active, (char *)pending + from, off - from);
       continue;
     }
-    struct pollfd f[MAX + 3] = {{listener, POLLIN, 0},
-                                {client, POLLIN, 0},
-                                {client < 0 ? -1 : 0, POLLIN, 0}};
-    for (int i = 0; i < MAX; i++)
+    struct pollfd empty[3], *f = fds ? fds : empty;
+    f[0] = (struct pollfd){listener, POLLIN, 0};
+    f[1] = (struct pollfd){client, POLLIN, 0};
+    f[2] = (struct pollfd){client < 0 ? -1 : 0, POLLIN, 0};
+    for (int i = 0; i < capacity; i++)
       f[i + 3] = (struct pollfd){panes[i].vt ? panes[i].fd : -1, POLLIN, 0};
-    if (poll(f, MAX + 3, client < 0 ? -1 : 150) < 0)
+    if (poll(f, capacity + 3, client < 0 ? -1 : 150) < 0)
       continue;
     int joined = 0;
     if (f[1].revents)
@@ -380,14 +624,9 @@ int bm_event(int pass) {
     struct winsize old = size;
     bm_size();
     if (joined || memcmp(&old, &size, sizeof size)) {
-      for (int i = 0; i < MAX; i++)
-        if (panes[i].vt) {
-          ioctl(panes[i].fd, TIOCSWINSZ, &size);
-          vterm_set_size(panes[i].vt, size.ws_row, size.ws_col);
-        }
       return 256;
     }
-    for (int i = 0; i < MAX; i++)
+    for (int i = 0; i < capacity; i++)
       if (f[i + 3].revents) {
         Pane *a = &panes[i];
         char buf[32768];
@@ -395,20 +634,23 @@ int bm_event(int pass) {
         if (n < 0 && errno == EINTR)
           continue;
         if (n <= 0) {
-          close(a->fd);
-          vterm_free(a->vt);
-          a->vt = NULL;
-          if (active == i)
-            active = -1;
+          release_pane(i);
           return 300 + i;
         }
         vterm_input_write(a->vt, buf, n);
-        if (active == i)
-          bm_output(buf, n);
+        vterm_screen_flush_damage(a->screen);
         size_t k;
         while ((k = vterm_output_read(a->vt, buf, sizeof buf)))
-          if (active != i)
-            bm_input(i, buf, k);
+          bm_input(i, buf, k);
+        // Query libvterm's paste mode after draining terminal replies.
+        vterm_keyboard_start_paste(a->vt);
+        int paste = vterm_output_read(a->vt, buf, sizeof buf) != 0;
+        if (active >= 0 && a->visible) {
+          paint(a);
+          if (active == i && paste != a->paste)
+            out(paste ? "\033[?2004h" : "\033[?2004l");
+        }
+        a->paste = paste;
       }
     if (client >= 0 && f[2].revents) {
       ssize_t n = read(0, pending, sizeof pending);

@@ -49,15 +49,57 @@ Press **Tab** again to cycle through matches, then **Enter** to run.
 | `github` | Run GitHub CLI login |
 | `detach` | Leave tabs running |
 
-After the leader, **c** opens a tab, **1–9** selects a tab, **w** opens
-the dashboard, and a second leader sends the literal control key.
-Exit each shell or application normally to close its tab. **q** on the
+## Tab bar
+
+The top row shows numbered tabs for the current project. Blue marks the
+active tab. Press **Ctrl+b**, release, then press a key.
+
+| Key | Action |
+| --- | --- |
+| `.` | Type a new tab name and press Enter |
+| `,` | Type a new position, starting at 1, and press Enter |
+| `c` | Open another shell |
+| `+` | Split vertically, with a new shell on the right |
+| `-` | Split horizontally, with a new shell below |
+| `o` | Switch focus between panes |
+| `k` | Kill the focused pane immediately. Unsaved work can be lost |
+| `1`–`9` | Select a tab by its current number |
+| `n` / `p` | Select the next or previous tab |
+| `w` | Return to the dashboard |
+| **Ctrl+b** | Send the literal leader to the program |
+
+**Esc** cancels an edit. Moving a tab shifts the intervening tabs and keeps
+your current program in focus. Names and order survive detaching and
+reattaching to the running server. The global config buffer has its own label.
+
+Each project tab supports two panes. The arrow beside its name points to
+the focused pane. The new shell starts in the project root. With two panes
+open, **Ctrl+b +** and **Ctrl+b -** change the layout in place. Exiting one
+pane expands the other to fill the tab.
+
+When the only pane is killed, focus moves right, then left if needed. Killing the last
+tab in a project returns to the dashboard. Exit normally to save work. **q** on the
 dashboard stops an empty server or detaches when tabs remain.
+
+## Loading an update
+
+Running `bmux` after installing an update reconnects to the existing server.
+If new shortcuts do not work, save your work and exit all shells and programs
+in every project. Press **q** on the empty dashboard, then run `bmux` again.
+Detaching keeps the previous server and its key bindings running.
 
 ## Configuration and state
 
 Copy [config.example](config.example) to `~/.config/bloodmux/config` or
 edit the file created by `make install`. Changes apply on server restart.
+To remap splits, set `split_vertical = v`, `split_horizontal = s` and
+`switch_pane = f`, for example. Use three distinct printable ASCII keys.
+Existing leader shortcuts, spaces and `=` are reserved.
+
+Set `codex_yolo = true` to launch `codex --yolo` from `:agent`. This disables
+Codex command approvals and sandboxing. It defaults to `false` and only
+applies to executables named `codex`. Bloodmux provides no isolation.
+
 Use executable names or paths without arguments. The shell defaults to
 `$SHELL`, then Bash. Set `shell = zsh` or `shell = pwsh` if installed on
 Linux. Native Windows and ConPTY are unsupported.
@@ -84,7 +126,7 @@ Run `make test` with Python 3, Bash, Git, gio and Neovim available. The integrat
 test uses a temporary home and a local stand-in for GitHub CLI.
 
 [main.blood](main.blood) manages the dashboard, commands, tabs and persistence.
-[native.c](native.c) uses Linux PTYs, a Unix socket and libvterm. Foreground
-output passes directly to the terminal. Background screens are replayed on
-focus changes. Some terminal modes, graphics and scrollback may not survive
-switching. This prototype has no split panes or performance comparison with tmux.
+[native.c](native.c) uses Linux PTYs, a Unix socket and libvterm. Bloodmux
+reserves the first row for tabs and renders changed terminal rows below it.
+The virtual screen handles terminal queries and replays tabs on focus changes.
+Some terminal modes, mouse input, graphics and scrollback are limited. Performance has not been compared with tmux.

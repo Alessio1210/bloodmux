@@ -5,6 +5,9 @@ build:
 	blood build --release -o bloodmux
 
 install: build
+	@if test -S "$(HOME)/.local/share/bloodmux/session.sock" && ! cmp -s bloodmux "$(PREFIX)/bin/bloodmux"; then \
+		echo "Bloodmux is running. Save work, exit all tabs, then press q on the dashboard and run bmux to load the new build."; \
+	fi
 	install -Dm755 bloodmux "$(PREFIX)/bin/bloodmux"
 	ln -sfn bloodmux "$(PREFIX)/bin/bmux"
 	mkdir -p "$(HOME)/.config/bloodmux"

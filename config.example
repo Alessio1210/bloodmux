@@ -6,3 +6,10 @@ root = ~/projects
 # shell = /bin/bash
 editor = nvim
 agent = codex
+# true starts Codex without approval prompts or sandboxing.
+codex_yolo = false
+
+# Press the leader, then one of these keys.
+split_vertical = +
+split_horizontal = -
+switch_pane = o
