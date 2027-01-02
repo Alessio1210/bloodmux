@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Bloodmux — split terminal in a blood drop</title>
+  <defs>
+    <linearGradient id="shell" x1="0" y1="0" x2="0.35" y2="1">
+      <stop stop-color="#ff514c"/>
+      <stop offset="1" stop-color="#dc1246"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#shell)" d="M61 5C52 20 14 49 14 75a50 50 0 0 0 47 49Z"/>
+  <path fill="#ff544c" d="M67 5c8 14 42 41 46 64H67Z"/>
+  <path fill="#b91140" d="M67 75h47a50 50 0 0 1-47 49Z"/>
+  <path fill="none" stroke="#fff" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"
+        d="m32 62 15 13-15 13m48 4h15"/>
+</svg>

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Bloodmux: parallel coding agents in separate Git worktrees</title>
+  <meta name="description" content="A Linux terminal multiplexer that gives each coding task its own Git branch and worktree. Try it in your browser.">
+  <meta property="og:title" content="Bloodmux">
+  <meta property="og:description" content="Run coding agents side by side, each in its own Git worktree.">
+  <meta name="theme-color" content="#c20d3c">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#demo">Skip to the demo</a>
+
+<div class="hero">
+  <header class="wrap top">
+    <a class="brand" href="./"><img src="logo.svg" alt="" width="34" height="34">Bloodmux</a>
+    <nav aria-label="Main">
+      <a href="#demo">Demo</a>
+      <a href="#limits">Limits</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/Alessio1210/bloodmux">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="wrap intro">
+    <h1>Two agents. One repository. A&nbsp;worktree each.</h1>
+    <p>Bloodmux is a terminal multiplexer for Linux. <code>:task</code> creates a branch and a folder for a job and starts your coding agent inside it, so parallel tasks don't edit the same files.</p>
+    <div class="actions">
+      <a class="button" href="#demo">Try it in your browser</a>
+      <a class="button ghost" href="#install">Install on Linux</a>
+    </div>
+  </div>
+</div>
+
+<main>
+<section id="demo" class="wrap demo" aria-labelledby="demo-title">
+  <div class="window">
+    <div id="screen" class="screen" tabindex="0" role="application" aria-label="Simulated Bloodmux terminal. Press Control B for the leader key. Tab leaves the terminal." aria-describedby="demo-note"></div>
+    <div class="keys" role="group" aria-label="Terminal keys">
+      <button type="button" data-key="leader">Ctrl+b</button>
+      <button type="button" data-key=":">:</button>
+      <button type="button" data-key="a">a</button>
+      <button type="button" data-key="g">g</button>
+      <button type="button" data-key="h">h</button>
+      <button type="button" data-key="C">C</button>
+      <button type="button" data-key="y">y</button>
+      <button type="button" data-key="q">q</button>
+      <button type="button" data-key="up" aria-label="Up">↑</button>
+      <button type="button" data-key="down" aria-label="Down">↓</button>
+      <button type="button" data-key="enter">Enter</button>
+    </div>
+  </div>
+
+  <div class="guide">
+    <h2 id="demo-title">Run two tasks yourself</h2>
+    <p id="demo-note">This is a simulation written in JavaScript. It runs no shell and no agent, needs no account or key, and sends nothing anywhere. <code>coder</code> and <code>tester</code> are scripted stand-ins.</p>
+    <ol id="steps">
+      <li><button type="button" data-step="0">Start a fix</button><span><code>:task coder "Fix past trains"</code></span></li>
+      <li><button type="button" data-step="1">Start a test beside it</button><span><code>:task tester "Test one minute"</code></span></li>
+      <li><button type="button" data-step="2">Answer the waiting agent</button><span><kbd>Ctrl+b</kbd> <kbd>a</kbd>, then <kbd>Enter</kbd> twice</span></li>
+      <li><button type="button" data-step="3">Review the diff</button><span><kbd>Ctrl+b</kbd> <kbd>g</kbd>, then <kbd>Enter</kbd></span></li>
+      <li><button type="button" data-step="4">Commit the fix</button><span><kbd>q</kbd> <kbd>C</kbd>, a message, <kbd>Enter</kbd> <kbd>y</kbd></span></li>
+    </ol>
+    <p class="status" id="status" role="status">Press a step, or click the terminal and type.</p>
+    <button type="button" class="link" id="reset">Reset the demo</button>
+  </div>
+</section>
+
+<section class="wrap isolation" aria-labelledby="iso-title">
+  <h2 id="iso-title">What <code>:task</code> does to your repository</h2>
+  <p>Each task starts at the project's current <code>HEAD</code>, on a new branch, in a new folder next to the repository. Starting the same description again adds <code>-2</code> instead of reusing either one.</p>
+  <div class="tree">
+    <div class="trunk"><strong>main</strong><span>~/projects/transit</span><em>your checkout stays where it is</em></div>
+    <ul>
+      <li><strong>task/fix-past-trains</strong><span>~/projects/transit-worktrees/task-fix-past-trains</span></li>
+      <li><strong>task/test-one-minute</strong><span>~/projects/transit-worktrees/task-test-one-minute</span></li>
+    </ul>
+  </div>
+  <p>Uncommitted changes are not carried over, so commit what a task needs first. When a task is done, review and merge its branch like any other. Bloodmux never removes worktrees or passes <code>--force</code>. <a href="https://github.com/Alessio1210/bloodmux/blob/master/docs/agents.md">Read about tasks and agents</a>.</p>
+</section>
+
+<section class="wrap recording" aria-labelledby="rec-title">
+  <h2 id="rec-title">The real program, on the same example</h2>
+  <figure>
+    <img id="recording" src="worktrees.png" width="1230" height="702" alt="Bloodmux with an editor showing board.py beside a shell that has run its tests">
+    <figcaption>
+      <button type="button" id="play" aria-pressed="false">Play the 10-second recording</button>
+      <span>Recorded from Bloodmux with demo scripts standing in for the agents.</span>
+    </figcaption>
+  </figure>
+</section>
+
+<section class="wrap day" aria-labelledby="day-title">
+  <h2 id="day-title">Around the tasks</h2>
+  <dl>
+    <div><dt><code>:agents</code></dt><dd>Lists agents as running, waiting or finished. Waiting is shown only when an agent sends a terminal bell or notification.</dd></div>
+    <div><dt><code>:git</code></dt><dd>Diffs, staging, commits, fetch, fast-forward pull, push and merge. Actions that run hooks ask for <kbd>y</kbd> first.</dd></div>
+    <div><dt><code>bmux send</code></dt><dd><code>make 2&gt;&amp;1 | bmux send "Fix these errors"</code> puts the output in an agent's input as a draft. You press Enter.</dd></div>
+    <div><dt><code>Ctrl+b d</code></dt><dd>Detaches. Programs keep running until they exit, the server stops or the machine reboots.</dd></div>
+    <div><dt><code>:upgrade</code></dt><dd>Loads a newly installed build while your programs keep running.</dd></div>
+  </dl>
+</section>
+
+<section id="limits" class="wrap limits" aria-labelledby="lim-title">
+  <h2 id="lim-title">Know this before you switch</h2>
+  <p>Bloodmux is young. If one of these matters to you, tmux or Zellij is the better choice today.</p>
+  <ul>
+    <li><strong>Linux only.</strong> The release is for x86-64. There is no macOS or native Windows build; WSL works through a launcher.</li>
+    <li><strong>One attached terminal.</strong> You can't share a session between two clients.</li>
+    <li><strong>Scrollback is basic.</strong> No search and no keyboard copy mode.</li>
+    <li><strong>No sandbox.</strong> A worktree separates files and branches. Agents still have your account's permissions and environment.</li>
+    <li><strong>A reboot ends sessions.</strong> <code>:restore</code> reopens the layout with fresh shells, not the programs that were running.</li>
+    <li><strong>Terminal support has gaps.</strong> Some terminal modes, mouse input and graphics are limited.</li>
+  </ul>
+  <p><a href="https://github.com/Alessio1210/bloodmux/blob/master/docs/comparison.md">Compare Bloodmux with other tools</a></p>
+</section>
+
+<section id="install" class="install" aria-labelledby="in-title">
+  <div class="wrap">
+    <h2 id="in-title">Install</h2>
+    <div class="command">
+      <code id="cmd">curl -fsSL https://raw.githubusercontent.com/Alessio1210/bloodmux/master/install.sh | sh</code>
+      <button type="button" id="copy">Copy</button>
+    </div>
+    <p>Installs into <code>~/.local/bin</code>. Needs Linux x86-64, glibc 2.38 or newer, <code>libvterm.so.0</code> and Bash. <a href="https://github.com/Alessio1210/bloodmux/blob/master/install.sh">Read the script</a> before you run it.</p>
+    <p>Then run <code>bmux</code>. On Arch, or to build from source, follow the <a href="https://github.com/Alessio1210/bloodmux#install-on-arch-linux-x86-64">README</a>. To test with a temporary home first, use the <a href="https://github.com/Alessio1210/bloodmux/blob/master/docs/try.md">disposable project walkthrough</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p>MIT licensed. Written in <a href="https://blood-lang.org/">Blood</a> and C. This page uses no cookies or analytics.</p>
+  <p><a href="https://github.com/Alessio1210/bloodmux/issues">Report a problem</a> <a href="https://github.com/Alessio1210/bloodmux/discussions/4">Say where you got stuck</a></p>
+</footer>
+<script src="demo.js"></script>
+</body>
+</html>
