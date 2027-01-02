@@ -23,6 +23,18 @@ no search or copy mode in scrollback yet.
 
 See [mouse controls and updates](docs/workspaces.md#mouse-controls) and the [Windows launcher for WSL](docs/windows.md).
 
+## Install on Linux x86-64
+
+Requires Bash, glibc 2.38+ and libvterm.so.0 (`libvterm0` on Ubuntu 24.04 or `libvterm` on Arch).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Alessio1210/bloodmux/master/install.sh | sh
+```
+
+The [installer](install.sh) checks the v0.2.0 archive against a pinned SHA-256 digest and installs without sudo. Start with `~/.local/bin/bmux`. Existing configurations and different binaries are left untouched.
+
+[Compare with tmux, Zellij, Claude Squad and cmux](docs/comparison.md) · [Try without an agent account](docs/try.md)
+
 ## Try it and give feedback
 
 [Download v0.2.0](https://github.com/Alessio1210/bloodmux/releases/tag/v0.2.0) · [Try a disposable project](docs/try.md) · [Tell us where you got stuck](https://github.com/Alessio1210/bloodmux/discussions/4)
