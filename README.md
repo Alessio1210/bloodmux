@@ -2,6 +2,8 @@
 
 # Bloodmux
 
+[Try the interactive demo](https://alessio1210.github.io/bloodmux/#demo) · [Install on Linux](#install-on-linux-x86-64) · [Compare tools](docs/comparison.md)
+
 A fast Linux terminal multiplexer for running coding agents side by side.
 Projects, panes, Git worktrees, diffs and agent notifications in one place,
 written in [Blood](https://blood-lang.org/) and C.
